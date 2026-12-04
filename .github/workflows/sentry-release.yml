@@ -77,7 +77,8 @@ jobs:
 
       - name: Install sentry-cli
         if: env.SKIP_SENTRY != 'true' && inputs.has_frontend
-        run: npm install -g @sentry/cli
+        # Pinned: 4.0.0 is a deprecation stub that installs no sentry-cli binary.
+        run: npm install -g @sentry/cli@3.8.2
 
       - name: Create Sentry release and associate commits
         if: env.SKIP_SENTRY != 'true' && inputs.has_frontend
@@ -102,7 +103,8 @@ jobs:
 
       - name: Install sentry-cli (backend)
         if: env.SKIP_SENTRY != 'true' && !inputs.has_frontend
-        run: npm install -g @sentry/cli
+        # Pinned: 4.0.0 is a deprecation stub that installs no sentry-cli binary.
+        run: npm install -g @sentry/cli@3.8.2
 
       - name: Create Sentry release (backend)
         if: env.SKIP_SENTRY != 'true' && !inputs.has_frontend
