@@ -149,7 +149,7 @@ jobs:
         # crash) leaves the PR for a human; warnings (GPL/LGPL/EPL/unknown) pass.
         id: licence
         if: github.actor == 'dependabot[bot]'
-        uses: luminalityai/.github/.github/actions/license-gate@0be85a927f0180e08b429e1e00bd42e0ccfa44b6 # main @ 2026-11-11 (#120)
+        uses: luminalityai/.github/.github/actions/license-gate@cceb6b5fba4fdc438f98bb3c0b059f9ca834ea33 # main @ 2026-11-11 (#120)
         with:
           repository: ${{ github.repository }}
           pull-request: ${{ github.event.pull_request.number }}
