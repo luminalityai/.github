@@ -255,9 +255,35 @@ jobs:
           distribution: 'zulu'
           java-version: ${{ inputs.jdk-version }}
 
+      # On an ARMED jdb placement the broker mounts a persistent per-repo Gradle
+      # home and sets JDB_GRADLE_CACHE (rarebit-one/jumpdrive-broker ADR 0001).
+      # setup-gradle then refuses to restore over it ("a pre-existing Gradle User
+      # Home was found") but STILL saved it to the GitHub cache on every run:
+      # about 1 GB of gradle-dependencies + gradle-transforms per week from
+      # luminality-app's kmp run (2026-11-29 and 2026-12-13), over the host's home
+      # uplink, into a repo cache that sat at 9.0 of 10 GB. Nothing restores
+      # those entries. A self-hosted runner with an existing ~/.gradle is the
+      # same case. Hosted runners see neither, so they keep the GitHub cache.
+      # Mirrors luminality-app ci.yml's "Detect jdb local Gradle cache" step.
+      - name: Detect jdb local Gradle cache
+        id: jdb-cache
+        if: ${{ inputs.stack == 'kmp' }}
+        shell: bash
+        run: |
+          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ] && [ -n "${JDB_GRADLE_CACHE:-}" ]; then
+            echo "local=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::jdb local Gradle cache at ${JDB_GRADLE_CACHE}; skipping the GitHub cache restore and save"
+          elif [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ] && [ -d "$gradle_home/caches" ]; then
+            echo "local=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::persistent Gradle User Home at ${gradle_home}; skipping the GitHub cache restore and save"
+          fi
+
       - name: Set up Gradle
         if: ${{ inputs.stack == 'kmp' }}
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: ${{ steps.jdb-cache.outputs.local == 'true' }}
 
       # The kmp test command builds an Android target, which needs an SDK. The
       # hosted image preinstalls one, but jdb runners don't, so provision it per
