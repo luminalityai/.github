@@ -32,7 +32,10 @@ inputs:
     required: false
     default: ""
   mode:
-    description: '"start" (post a thread root, output its ts) or "reply" (post into thread_ts).'
+    description: >-
+      "start" (post a thread root, output its ts), "reply" (post into thread_ts),
+      or "update" (edit the root at thread_ts in place, e.g. to stamp its final
+      status so the channel line reflects the outcome; detail stays in-thread).
     required: false
     default: reply
   text:
@@ -47,9 +50,10 @@ inputs:
     default: ""
   thread_ts:
     description: >-
-      Required for `reply` mode — the root message ts to thread under. Ignored
-      in `start` mode. In `reply` mode, an empty value makes the action no-op
-      (the root post must have failed upstream; don't strand a top-level reply).
+      Required for `reply` and `update` modes — the root message ts to thread
+      under (reply) or to edit (update). Ignored in `start` mode. An empty value
+      makes reply/update no-op (the root post must have failed upstream; don't
+      strand a top-level message).
     required: false
     default: ""
 
@@ -93,8 +97,8 @@ runs:
         fi
         # A reply with no root ts would post as a stray top-level message —
         # skip instead (the start post upstream must have failed/skipped).
-        if [ "$MODE" = "reply" ] && [ -z "$THREAD_TS" ]; then
-          echo "::notice::slack-deploy-thread: reply mode with empty thread_ts — skipping (no root to thread under)"
+        if { [ "$MODE" = "reply" ] || [ "$MODE" = "update" ]; } && [ -z "$THREAD_TS" ]; then
+          echo "::notice::slack-deploy-thread: ${MODE} mode with empty thread_ts — skipping (no root to thread under or edit)"
           emit thread_ts ""
           emit ok "false"
           exit 0
@@ -113,8 +117,16 @@ runs:
         # jq assembles valid JSON (TEXT may contain newlines, quotes, mrkdwn).
         # unfurl_* off so links don't balloon the thread. Built incrementally so
         # thread_ts (reply) and blocks (optional) layer on cleanly.
-        PAYLOAD=$(jq -n --arg ch "$CHANNEL" --arg text "$TEXT" \
-          '{channel: $ch, text: $text, unfurl_links: false, unfurl_media: false}')
+        API=chat.postMessage
+        if [ "$MODE" = "update" ]; then
+          # chat.update edits the root in place: same channel + the root ts.
+          API=chat.update
+          PAYLOAD=$(jq -n --arg ch "$CHANNEL" --arg text "$TEXT" --arg ts "$THREAD_TS" \
+            '{channel: $ch, ts: $ts, text: $text}')
+        else
+          PAYLOAD=$(jq -n --arg ch "$CHANNEL" --arg text "$TEXT" \
+            '{channel: $ch, text: $text, unfurl_links: false, unfurl_media: false}')
+        fi
         if [ "$MODE" = "reply" ]; then
           PAYLOAD=$(printf '%s' "$PAYLOAD" | jq --arg ts "$THREAD_TS" '. + {thread_ts: $ts}')
         fi
@@ -129,12 +141,12 @@ runs:
         fi
 
         # ── Post (soft on any failure) ───────────────────────────────────
-        RESP=$(curl -sS --max-time 20 -X POST https://slack.com/api/chat.postMessage \
+        RESP=$(curl -sS --max-time 20 -X POST "https://slack.com/api/${API}" \
           -H "Authorization: Bearer ${BOT_TOKEN}" \
           -H "Content-Type: application/json; charset=utf-8" \
           --data "$PAYLOAD" 2>/tmp/slack-curl-err) || {
             echo "::warning::slack-deploy-thread: curl to Slack failed: $(cat /tmp/slack-curl-err 2>/dev/null || echo 'unknown')"
-            emit thread_ts "$([ "$MODE" = reply ] && echo "$THREAD_TS" || echo "")"
+            emit thread_ts "$([ "$MODE" != start ] && echo "$THREAD_TS" || echo "")"
             emit ok "false"
             exit 0
           }
@@ -142,7 +154,7 @@ runs:
         if ! echo "$RESP" | jq -e '.ok == true' >/dev/null 2>&1; then
           ERR=$(echo "$RESP" | jq -r '.error // "unparseable response"' 2>/dev/null || echo "unparseable response")
           echo "::warning::slack-deploy-thread: Slack rejected the post: ${ERR}"
-          emit thread_ts "$([ "$MODE" = reply ] && echo "$THREAD_TS" || echo "")"
+          emit thread_ts "$([ "$MODE" != start ] && echo "$THREAD_TS" || echo "")"
           emit ok "false"
           exit 0
         fi
@@ -151,7 +163,12 @@ runs:
         # than the literal "null" — which would otherwise become a bogus thread
         # root that every later reply fails to thread under.
         TS=$(echo "$RESP" | jq -r '.ts // empty')
-        if [ "$MODE" = "reply" ]; then
+        if [ "$MODE" = "update" ]; then
+          # The root keeps its ts; thread identity is unchanged.
+          emit thread_ts "$THREAD_TS"
+          emit ok "true"
+          echo "Updated thread root ${THREAD_TS} in place"
+        elif [ "$MODE" = "reply" ]; then
           # Reply ts is informational only; thread identity stays the ROOT ts.
           emit thread_ts "$THREAD_TS"
           emit ok "true"
