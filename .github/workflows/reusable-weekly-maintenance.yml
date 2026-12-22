@@ -154,9 +154,9 @@ env:
   # Single source of truth for the Claude model. Override org-wide via the
   # CLAUDE_MODEL Actions variable (resolved in the caller's context); the
   # literal is a safe fallback so an unset var can't yield an empty --model.
-  CLAUDE_MODEL: "${{ vars.CLAUDE_MODEL || 'claude-sonnet-5-5' }}"
+  CLAUDE_MODEL: "${{ vars.CLAUDE_MODEL || 'claude-sonnet-5-6' }}"
   # Reasoning effort, same pattern (also resolved in the caller's context).
-  # The estate standard is claude-sonnet-5-5 at high effort (org var
+  # The estate standard is claude-sonnet-5-6 at high effort (org var
   # CLAUDE_EFFORT=high); the literal matches it.
   CLAUDE_EFFORT: "${{ vars.CLAUDE_EFFORT || 'high' }}"
 
@@ -681,9 +681,13 @@ jobs:
 
       # ----- weekly maintenance -----
 
+      - name: Set up verified Claude Code
+        id: claude_cli
+        uses: luminalityai/.github/.github/actions/setup-claude-code@e3ecca13bad766fe52f2d95d4d77ee3eaf6f6305
+
       - name: Weekly maintenance
         id: maintenance
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.236 (bundled CLI 2.1.284 is the first that knows claude-sonnet-5-5)
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         timeout-minutes: ${{ inputs.claude-timeout-minutes }}
         env:
           # The agent's `gh`/`git` Bash calls authenticate with this. Precedence:
@@ -692,6 +696,7 @@ jobs:
           # cross-repo issue write into luminalityai/delivery-ops.
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.delivery-ops-token || github.token }}
         with:
+          path_to_claude_code_executable: ${{ steps.claude_cli.outputs.path }}
           claude_code_oauth_token: ${{ secrets.claude-code-oauth-token }}
           show_full_output: true
           prompt: ${{ steps.build-prompt.outputs.prompt }}

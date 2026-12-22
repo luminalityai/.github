@@ -93,8 +93,8 @@ env:
   # Single source of truth for the Claude model across this repo's Claude
   # workflows. Override org-wide via the CLAUDE_MODEL Actions variable; the
   # literal is a safe fallback so an unset var can't yield an empty --model.
-  CLAUDE_MODEL: "${{ vars.CLAUDE_MODEL || 'claude-sonnet-5-5' }}"
-  # Reasoning effort, same pattern. The estate standard is claude-sonnet-5-5 at
+  CLAUDE_MODEL: "${{ vars.CLAUDE_MODEL || 'claude-sonnet-5-6' }}"
+  # Reasoning effort, same pattern. The estate standard is claude-sonnet-5-6 at
   # high effort (org var CLAUDE_EFFORT=high); the literal matches it.
   CLAUDE_EFFORT: "${{ vars.CLAUDE_EFFORT || 'high' }}"
 
@@ -178,6 +178,11 @@ jobs:
         run: |
           echo "started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
+      - name: Set up verified Claude Code
+        id: claude_cli
+        if: steps.token-check.outputs.skip != 'true' && github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: luminalityai/.github/.github/actions/setup-claude-code@e3ecca13bad766fe52f2d95d4d77ee3eaf6f6305
+
       - name: Run Claude Code Review
         id: review
         if: steps.token-check.outputs.skip != 'true' && github.event.pull_request.user.login != 'dependabot[bot]'
@@ -187,8 +192,9 @@ jobs:
         # non-deterministic and still open upstream). The step's own conclusion
         # stays honest in the UI; the steps below decide the JOB conclusion.
         continue-on-error: true
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.236 (bundled CLI 2.1.284 is the first that knows claude-sonnet-5-5)
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
+          path_to_claude_code_executable: ${{ steps.claude_cli.outputs.path }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # Pass the default Actions token explicitly. Without a github_token the
           # action tries to exchange the OIDC token for a Claude GitHub App
@@ -279,8 +285,9 @@ jobs:
         id: review_retry
         if: steps.review.outcome == 'failure'
         continue-on-error: true
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.236 (keep in step with the first attempt's pin)
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
+          path_to_claude_code_executable: ${{ steps.claude_cli.outputs.path }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
           track_progress: true

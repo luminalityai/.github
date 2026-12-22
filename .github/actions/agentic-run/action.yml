@@ -31,9 +31,9 @@ inputs:
     required: false
     default: ""
   model:
-    description: "Claude model (e.g. claude-sonnet-5-5)."
+    description: "Claude model (e.g. claude-sonnet-5-6)."
     required: false
-    default: "claude-sonnet-5-5"
+    default: "claude-sonnet-5-6"
   allowed-tools:
     description: "Comma-separated tools the agent may use."
     required: false
@@ -79,12 +79,17 @@ runs:
           echo "$DELIM"
         } >> "$GITHUB_OUTPUT"
 
+    - name: Set up verified Claude Code
+      id: claude_cli
+      uses: luminalityai/.github/.github/actions/setup-claude-code@e3ecca13bad766fe52f2d95d4d77ee3eaf6f6305
+
     - name: Run Claude Code
-      uses: anthropics/claude-code-action@8ce9314fa9a404564fa7e954cd84f25bcba2b829 # v1.0.236 (bundled CLI 2.1.284 is the first that knows claude-sonnet-5-5)
+      uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
       env:
         # The agent's `gh`/`git` calls inside Bash use this (cross-repo needs an app token).
         GH_TOKEN: ${{ inputs.github-token || github.token }}
       with:
+        path_to_claude_code_executable: ${{ steps.claude_cli.outputs.path }}
         claude_code_oauth_token: ${{ inputs.claude-oauth-token }}
         github_token: ${{ inputs.github-token || github.token }}
         prompt: ${{ steps.prep.outputs.value }}
