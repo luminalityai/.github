@@ -31,9 +31,9 @@ inputs:
     required: false
     default: ""
   model:
-    description: "Claude model (e.g. claude-sonnet-5-5)."
+    description: "Claude model (e.g. claude-sonnet-5-6)."
     required: false
-    default: "claude-sonnet-5-5"
+    default: "claude-sonnet-5-6"
   allowed-tools:
     description: "Comma-separated tools the agent may use."
     required: false
