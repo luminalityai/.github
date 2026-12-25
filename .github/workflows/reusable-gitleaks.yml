@@ -63,7 +63,9 @@ name: Gitleaks Secret Scan
 #         contents: read
 #       uses: luminalityai/.github/.github/workflows/reusable-gitleaks.yml@main
 #       with:
-#         runner-label: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
+#         # A plain label or a JSON array such as '["jdb","linux"]'. Name the OS:
+#         # a bare `jdb` job can be taken by the macOS runner.
+#         runner-label: ${{ vars.RUNNER_LABELS_GATE || 'ubuntu-latest' }}
 #
 # Job permissions MUST NOT exceed `contents: read`. Callers that grant more
 # hit startup_failure on the reusable (fundbright .github#78 post-mortem).
@@ -73,10 +75,11 @@ on:
     inputs:
       runner-label:
         description: >-
-          Label of the runner to execute on. Defaults to ubuntu-latest, which is
-          safe for public callers: the homelab self-hosted runner groups carry
-          `allows_public_repositories: false`. Private callers on the fleet pass
-          their homelab label, e.g. `jdb`.
+          Runner label, or a JSON array of labels such as '["jdb","linux"]' (name
+          the OS: a bare `jdb` job can be taken by a macOS runner). Defaults to
+          ubuntu-latest, which public callers need: the homelab self-hosted runner
+          groups carry `allows_public_repositories: false`, and a refused job
+          queues without going red.
         required: false
         type: string
         default: 'ubuntu-latest'
@@ -86,7 +89,7 @@ permissions: {}
 jobs:
   gitleaks:
     name: Secret scan
-    runs-on: ${{ inputs.runner-label }}
+    runs-on: ${{ startsWith(inputs.runner-label, '[') && fromJSON(inputs.runner-label) || inputs.runner-label }}
     timeout-minutes: 10
     permissions:
       contents: read
