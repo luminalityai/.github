@@ -181,7 +181,7 @@ jobs:
       - name: Set up verified Claude Code
         id: claude_cli
         if: steps.token-check.outputs.skip != 'true' && github.event.pull_request.user.login != 'dependabot[bot]'
-        uses: luminalityai/.github/.github/actions/setup-claude-code@e3ecca13bad766fe52f2d95d4d77ee3eaf6f6305
+        uses: luminalityai/.github/.github/actions/setup-claude-code@4698fa5160cc006fc8c308369b9c79ae16c0351f
 
       - name: Run Claude Code Review
         id: review
