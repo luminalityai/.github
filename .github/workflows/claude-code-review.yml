@@ -263,8 +263,8 @@ jobs:
               THIS review. To mention a finding an earlier review raised that is now
               fixed, write e.g. "Previously blocking, now resolved: ...".
             - Do not leave an empty `BLOCKING` heading or section.
-            - Do not add any verdict marker or HTML comment: the workflow derives
-              and records the verdict itself.
+            - Do not add any HTML comment marker: the workflow derives and records
+              the verdict itself.
 
             ## Task list and last line — also MACHINE-READ
 
@@ -363,8 +363,8 @@ jobs:
               THIS review. To mention a finding an earlier review raised that is now
               fixed, write e.g. "Previously blocking, now resolved: ...".
             - Do not leave an empty `BLOCKING` heading or section.
-            - Do not add any verdict marker or HTML comment: the workflow derives
-              and records the verdict itself.
+            - Do not add any HTML comment marker: the workflow derives and records
+              the verdict itself.
 
             ## Task list and last line — also MACHINE-READ
 
@@ -558,6 +558,7 @@ jobs:
              tracking comment ends with the line `VERDICT: NO BLOCKING FINDINGS` (bold
              allowed), flush left, after a blank line, with no unticked task-list item
              and no unclosed code fence or HTML block. Other comments can only block.
+             A non-table line over MAX_LINE characters in any of them also holds.
              Advisory labels and prose such as "No BLOCKING findings." are not
              evidence: a refusal can carry or quote either. This reads what the
              reviewer STATED: a comment that ends with the line without having
@@ -688,24 +689,31 @@ jobs:
               return None
 
 
-          # A label sits at the start or end of its line, so the middle of a huge line
-          # is dropped: the label regexes backtrack badly on crafted long lines.
+
+          # A label sits at the start or end of its line. The label regexes backtrack
+          # badly on crafted long lines, so only the two ends of a longer line are
+          # scanned, and a comment with such a line can never pass. Table rows are
+          # split by cell, not backtracked, so they are scanned whole.
           MAX_LINE = 2000
 
 
-          def _normalise(body):
+          def _fold(text):
               """Fold look-alike forms and drop invisible characters (zero width, BOM)."""
-              text = unicodedata.normalize("NFKC", body)
-              text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
-              return "\n".join(
-                  line if len(line) <= MAX_LINE or line.lstrip().startswith("|")
-                  else line[:MAX_LINE - 500] + " " + line[-500:]
-                  for line in text.split("\n"))
+              text = unicodedata.normalize("NFKC", text)
+              return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
 
 
-          def blocking_findings(body):
-              """Return the list of BLOCKING-labelled finding lines in `body`."""
-              body = _normalise(body)
+          def _too_long(line):
+              return len(line) > MAX_LINE and not line.lstrip().startswith("|")
+
+
+          def has_long_line(body):
+              return any(_too_long(line) for text in (body, _fold(body)) for line in text.split("\n"))
+
+
+          def _scan(body):
+              body = "\n".join(line[:MAX_LINE - 500] + " " + line[-500:] if _too_long(line) else line
+                               for line in body.split("\n"))
               lines = body.split("\n")
               found = []
               for i, line, fenced in _unfenced_lines(body):
@@ -725,6 +733,16 @@ jobs:
                           continue
                       found.append((line.strip() + " " + nxt.strip())[:200])
               return found
+
+
+          def blocking_findings(body):
+              """Return the list of BLOCKING-labelled finding lines in `body`.
+
+              The text is read both as written and folded: folding reveals a disguised
+              label, but can also turn look-alikes into a fence that would hide one."""
+              found = _scan(body)
+              seen = {_fold(f) for f in found}
+              return found + [f for f in _scan(_fold(body)) if _fold(f) not in seen]
 
 
           def has_substance(body):
@@ -747,24 +765,66 @@ jobs:
           # The only positive evidence that a review finished: this line, alone, last.
           VERDICT_LINE = "VERDICT: NO BLOCKING FINDINGS"
           UNTICKED = re.compile(r"^\s*(?:>\s*)*(?:[-*+•]|\d+[.)])\s+(?:\[[\s~./-]{0,3}\]|☐)")
-          FENCE_RUN = re.compile(r"^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}|~{3,})(.*)$")
-          HTML_BLOCKS = (("<!--", "-->"), ("<pre", "</pre"), ("<blockquote", "</blockquote"),
-                         ("<details", "</details"), ("<code", "</code"))
+
+          FENCE_RUN = re.compile(r"^(?P<quote>(?:\s{0,3}>\s?)*)(?P<indent>\s*)"
+                                 r"(?P<list>(?:[-*+]|\d+[.)])\s+)?(?P<run>`{3,}|~{3,})(?P<info>.*)$")
+          QUOTE = re.compile(r"^(?:\s{0,3}>\s?)*")
+          # A code span, a comment delimiter, or a tag that hides what follows it.
+          HTML_TOKEN = re.compile(
+              r"(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)|(?P<comment><!--)"
+              r"|<(?P<slash>/?)(?P<tag>pre|blockquote|details|code|script|textarea|style)(?=[\s/>]|$)",
+              re.I | re.M)
 
 
           def _outside_fences(text):
-              """(lines outside code fences, whether a fence is still open at the end)."""
-              outside, fence = [], ""
+              """(lines outside code fences, whether a fence is open or in doubt).
+
+              A fence closes only in the container that opened it. A line that leaves
+              that quote or list item ends the fence in Markdown, and what follows is
+              ambiguous, so it counts as in doubt."""
+              outside, opener, depth, column = [], "", 0, 0
               for line in text.split("\n"):
                   m = FENCE_RUN.match(line[:200])
-                  if fence:
-                      if m and m.group(1).startswith(fence) and not m.group(2).strip():
-                          fence = ""
-                  elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
-                      fence = m.group(1)
+                  if not opener:
+                      if m and not (m["run"][0] == "`" and "`" in m["info"]):
+                          opener, depth = m["run"], m["quote"].count(">")
+                          column = len(m["indent"] + (m["list"] or ""))
+                      else:
+                          outside.append(line)
+                  elif (m and m["run"].startswith(opener) and not m["info"].strip() and not m["list"]
+                          and m["quote"].count(">") == depth and column <= len(m["indent"]) <= column + 3):
+                      opener = ""
+                  elif line.strip():
+                      quote = QUOTE.match(line).group()
+                      rest = line[len(quote):]
+                      if quote.count(">") < depth or (rest.strip() and len(rest) - len(rest.lstrip()) < column):
+                          return outside, True
+              return outside, bool(opener)
+
+
+          def _unclosed_html(prose):
+              """True when a comment or tag opened in `prose` is never closed after it."""
+              stack, pos = [], 0
+              while True:
+                  m = HTML_TOKEN.search(prose, pos)
+                  if not m:
+                      return bool(stack)
+                  pos = m.end()
+                  name = "<!--" if m["comment"] else (m["tag"] or "").lower()
+                  if not name:
+                      continue  # a code span
+                  if m["slash"]:
+                      if stack and stack[-1] == name:
+                          stack.pop()
+                  elif name in ("<!--", "script", "textarea", "style"):
+                      # Nothing inside these is markup: only their own closer counts.
+                      closer = "-->" if name == "<!--" else "</" + name
+                      end = re.compile(re.escape(closer), re.I).search(prose, pos)
+                      if not end:
+                          return True
+                      pos = end.end()
                   else:
-                      outside.append(line)
-              return outside, bool(fence)
+                      stack.append(name)
 
 
           def unfinished_reason(body):
@@ -778,8 +838,7 @@ jobs:
               outside, open_fence = _outside_fences(text)
               if open_fence:
                   return "ends inside an unclosed code fence."
-              prose = re.sub(r"`[^`\n]*`", "", "\n".join(outside)).lower()
-              if any(prose.count(start) > prose.count(end) for start, end in HTML_BLOCKS):
+              if _unclosed_html("\n".join(outside)):
                   return "ends inside an unclosed HTML block or comment."
               if any(UNTICKED.match(line[:200]) for line in outside):
                   return "still has unticked items in its task list: the review did not finish."
@@ -872,7 +931,11 @@ jobs:
                   out["reason"] = f"{len(out['blocking'])} BLOCKING-labelled finding(s)."
               else:
                   # Only the tracking comment can earn a PASS; other comments can only block.
-                  why = unfinished_reason(body)
+                  if any(has_long_line(b) for b in bodies):
+                      why = (f"(or another from this run) has a line over {MAX_LINE} characters, "
+                             "which cannot be fully scanned.")
+                  else:
+                      why = unfinished_reason(body)
                   if why:
                       out["reason"] = f"The reviewer's comment for this run {why}"
                   else:
