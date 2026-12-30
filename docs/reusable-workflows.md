@@ -100,11 +100,11 @@ conclusion is the verdict**:
 
 | situation | conclusion |
 |---|---|
-| review ran, no BLOCKING-labelled finding (advisory only, or none) | success |
+| review finished, no BLOCKING-labelled finding (at least one ADVISORY label, or a `No BLOCKING findings.` sentence) | success |
 | review ran, at least one BLOCKING-labelled finding | **failure** |
 | review crashed on both attempts (one retry absorbs flakes) | **failure** |
 | action returned without calling the model | **failure** (classified "no-opped") |
-| verdict undeterminable (no tracking comment for this run, `Claude encountered an error`, zero-turn comment, unreadable comments) | **failure** (fail closed) |
+| verdict undeterminable (no tracking comment for this run, `Claude encountered an error`, zero-turn comment, unreadable comments, no finding label and no `No BLOCKING findings.` sentence, unticked tasks, unclosed fence) | **failure** (fail closed) |
 | dependabot / fork PR (no token by design) | success, no verdict, `::notice` says why |
 | same-repo PR with the org token missing | **failure** |
 

@@ -13,7 +13,8 @@ name: Claude Code Review
 #   review could not run on either attempt                               -> failure
 #   the action returned without calling the model (no-op)                -> failure
 #   verdict undeterminable (no tracking comment for this run, "Claude
-#     encountered an error", a zero-turn comment, unreadable comments)   -> failure
+#     encountered an error", a zero-turn comment, unreadable comments,
+#     or no evidence that the review finished)                          -> failure
 #   dependabot / fork PR (no token by design), draft                     -> success/skipped,
 #                                                                            no verdict
 #
@@ -261,8 +262,8 @@ jobs:
             - Start a line with `BLOCKING` or `ADVISORY` ONLY to label a finding of
               THIS review. To mention a finding an earlier review raised that is now
               fixed, write e.g. "Previously blocking, now resolved: ...".
-            - When nothing blocks, say "No BLOCKING findings." in a sentence; do
-              not leave an empty `BLOCKING` heading or section.
+            - When nothing blocks, write "No BLOCKING findings." as its own sentence;
+              do not leave an empty `BLOCKING` heading or section.
             - Do not add any verdict marker or HTML comment: the workflow derives
               and records the verdict itself from your labels.
           # Read/Glob/Grep let the reviewer inspect the checked-out source
@@ -347,8 +348,8 @@ jobs:
             - Start a line with `BLOCKING` or `ADVISORY` ONLY to label a finding of
               THIS review. To mention a finding an earlier review raised that is now
               fixed, write e.g. "Previously blocking, now resolved: ...".
-            - When nothing blocks, say "No BLOCKING findings." in a sentence; do
-              not leave an empty `BLOCKING` heading or section.
+            - When nothing blocks, write "No BLOCKING findings." as its own sentence;
+              do not leave an empty `BLOCKING` heading or section.
             - Do not add any verdict marker or HTML comment: the workflow derives
               and records the verdict itself from your labels.
           claude_args: '--model ${{ env.CLAUDE_MODEL }} --allowed-tools "Read,Glob,Grep,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)" --effort ${{ env.CLAUDE_EFFORT }}'
@@ -503,7 +504,8 @@ jobs:
              model posted with `gh pr comment` instead of the tracking comment). Scanning
              more can only add BLOCKING, never remove it.
           5. BLOCKING iff at least one BLOCKING-LABELLED finding exists (see
-             `blocking_findings`). Otherwise PASS.
+             `blocking_findings`). Otherwise PASS only on positive evidence that the
+             review finished (below); else UNDETERMINED.
 
              A LABEL, not the word. `No BLOCKING findings`, `No **BLOCKING** findings`,
              `### BLOCKING fix verified — #1 resolved` and `the `ADVISORY` tier` are all
@@ -521,11 +523,17 @@ jobs:
              is not honoured, so it cannot hide a label; a reviewer quoting a diff of this
              very prompt must not red its own PR).
 
-             PASS therefore means "a completed review for THIS run contains zero
-             BLOCKING-labelled findings". A completed review with no labels at all is PASS —
-             that is exactly what it would have been under the marker contract, where the
-             model chose PASS. Prose like "No BLOCKING findings" is never what makes it PASS;
-             it simply is not a label, so it cannot make it BLOCKING either.
+
+             PASS therefore means "a finished review for THIS run contains zero
+             BLOCKING-labelled findings", and finished needs POSITIVE EVIDENCE in the
+             tracking comment (other comments can only block):
+               * an ADVISORY finding label (upper case: `**ADVISORY ...`,
+                 `### ADVISORY ...`, `ADVISORY: ...`, or a heading ending in ADVISORY), or
+               * `No BLOCKING findings.` (also "issues", any case) as a whole sentence:
+                 not quoted, backticked, fenced, or continued with "but ...",
+             with no unticked task-list item and no unclosed fence. A refusal, a
+             usage-limit notice, a working note and an unlabelled "looks good to me"
+             are all UNDETERMINED.
 
           I/O: reads JSON lines `{id, login, created_at, html_url, body}` on stdin (the shape
           the workflow's `gh api ... | tojson` emits) and prints ONE JSON object:
@@ -690,6 +698,69 @@ jobs:
               return False
 
 
+          # Positive evidence that the review finished. Case-sensitive: the prompt
+          # mandates the upper-case label.
+          ADVISORY = re.compile(
+              r"^ {0,3}(?:(?:[-*+]|\d+[.)])\s+)?(?:(?:#{1,6}\s+(?:\d+[.)]\s+)?(?:\*\*|__|\[)?"
+              r"|\*\*|__|\[)ADVISORY(?![A-Za-z])|ADVISORY(?=\s*[:—–]))")
+          ADVISORY_SUFFIX = re.compile(
+              r"^ {0,3}(?:#{1,6}\s.*\bADVISORY|\*\*.*[—–:-]\s*\**\s*ADVISORY)[*_]*\s*$")
+          # "No BLOCKING findings." as a whole sentence. A quote mark, backtick or
+          # "but ..." around it means it is being talked about, not stated.
+          STATEMENT = (r"(?:\*\*|__)?No\s+(?:\*\*|__)?blocking(?:\*\*|__)?\s+(?:findings|issues)"
+                       r"(?:\s+(?:found|identified))?"
+                       r"(?:\s+in\s+this\s+(?:PR|pull request|diff|change))?(?:\*\*|__)?"
+                       r"(?:[.!](?:\*\*|__)?(?=\s|$)|\s*$)")
+          STATEMENT_AT_START = re.compile(
+              r"^ {0,3}(?:(?:[-*+]|\d+[.)])\s+|#{1,6}\s+)?"
+              r"(?:(?:\*\*|__)?(?:verdict|summary|result)(?:\*\*|__)?\s*:(?:\*\*|__)?\s*)?"
+              + STATEMENT, re.I)
+          STATEMENT_AFTER_SENTENCE = re.compile(r"[.!?][*_]*\s+" + STATEMENT, re.I)
+          UNTICKED = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[ \]")
+          HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
+
+
+          def _advisory_at(lines, i):
+              line = lines[i]
+              if "<short title>" in line:
+                  return False  # the prompt's own template line, quoted back
+              if ADVISORY_SUFFIX.match(line):
+                  return True
+              m = ADVISORY.match(line)
+              if not m:
+                  return False
+              rest = line[m.end():].strip(" *_]:—–-")
+              if not rest:
+                  rest = _next_content(lines, i)
+              return bool(rest.strip()) and not _is_none(rest)
+
+
+          def has_finish_evidence(body):
+              """True when the body carries an ADVISORY finding label or states that
+              nothing blocks. Quoted (`>`) and fenced lines are never evidence."""
+              lines = HTML_COMMENT.sub("", body).split("\n")
+              for i, line, fenced in _unfenced_lines("\n".join(lines)):
+                  if fenced or line.lstrip().startswith(">"):
+                      continue
+                  if (_advisory_at(lines, i) or STATEMENT_AT_START.match(line)
+                          or STATEMENT_AFTER_SENTENCE.search(line)):
+                      return True
+              return False
+
+
+          def unfinished_reason(body):
+              """Why a `Claude finished` tracking comment is not a finished review, or ""."""
+              if sum(1 for line in body.split("\n") if FENCE.match(line)) % 2:
+                  return "has an unclosed code fence (truncated or malformed)."
+              if any(UNTICKED.match(line) for _, line, fenced in _unfenced_lines(body)
+                     if not fenced):
+                  return "still has unticked items in its task list: the review did not finish."
+              if not has_finish_evidence(body):
+                  return ("carries no evidence of a finished review: no BLOCKING or ADVISORY "
+                          "finding label and no `No BLOCKING findings.` sentence.")
+              return ""
+
+
           def _ts(value):
               try:
                   return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -775,8 +846,13 @@ jobs:
                   out["verdict"] = "BLOCKING"
                   out["reason"] = f"{len(out['blocking'])} BLOCKING-labelled finding(s)."
               else:
-                  out["verdict"] = "PASS"
-                  out["reason"] = "A completed review with zero BLOCKING-labelled findings."
+                  # Only the tracking comment can earn a PASS; other comments can only block.
+                  why = unfinished_reason(body)
+                  if why:
+                      out["reason"] = f"The reviewer's comment for this run {why}"
+                  else:
+                      out["verdict"] = "PASS"
+                      out["reason"] = "A finished review with zero BLOCKING-labelled findings."
               return out
 
 
