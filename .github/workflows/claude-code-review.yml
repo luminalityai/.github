@@ -14,7 +14,7 @@ name: Claude Code Review
 #   the action returned without calling the model (no-op)                -> failure
 #   verdict undeterminable (no tracking comment for this run, "Claude
 #     encountered an error", a zero-turn comment, unreadable comments,
-#     or no evidence that the review finished)                          -> failure
+#     or no final `VERDICT: NO BLOCKING FINDINGS` line)                 -> failure
 #   dependabot / fork PR (no token by design), draft                     -> success/skipped,
 #                                                                            no verdict
 #
@@ -262,10 +262,24 @@ jobs:
             - Start a line with `BLOCKING` or `ADVISORY` ONLY to label a finding of
               THIS review. To mention a finding an earlier review raised that is now
               fixed, write e.g. "Previously blocking, now resolved: ...".
-            - When nothing blocks, write "No BLOCKING findings." as its own sentence;
-              do not leave an empty `BLOCKING` heading or section.
+            - Do not leave an empty `BLOCKING` heading or section.
             - Do not add any verdict marker or HTML comment: the workflow derives
-              and records the verdict itself from your labels.
+              and records the verdict itself.
+
+            ## Task list and last line — also MACHINE-READ
+
+            - Put on your task list only what your tools let you do (read, search
+              and post your comment). You cannot run code or tests: report anything
+              you could not run or check as "Not verified: ..." text, not as a task.
+            - Tick each task when it is done. An unticked task means the review is
+              unfinished.
+            - When you have finished the review and nothing blocks, the LAST line of
+              your comment, on its own after a blank line, must be exactly:
+
+            VERDICT: NO BLOCKING FINDINGS
+
+            - Write nothing after that line. Do not write it if anything blocks, or
+              if you could not finish the review.
           # Read/Glob/Grep let the reviewer inspect the checked-out source
           # (type defs, tests, the CLAUDE.md the prompt references) instead of
           # reasoning from `gh pr diff` alone. Deliberately read-only — no Edit
@@ -348,10 +362,24 @@ jobs:
             - Start a line with `BLOCKING` or `ADVISORY` ONLY to label a finding of
               THIS review. To mention a finding an earlier review raised that is now
               fixed, write e.g. "Previously blocking, now resolved: ...".
-            - When nothing blocks, write "No BLOCKING findings." as its own sentence;
-              do not leave an empty `BLOCKING` heading or section.
+            - Do not leave an empty `BLOCKING` heading or section.
             - Do not add any verdict marker or HTML comment: the workflow derives
-              and records the verdict itself from your labels.
+              and records the verdict itself.
+
+            ## Task list and last line — also MACHINE-READ
+
+            - Put on your task list only what your tools let you do (read, search
+              and post your comment). You cannot run code or tests: report anything
+              you could not run or check as "Not verified: ..." text, not as a task.
+            - Tick each task when it is done. An unticked task means the review is
+              unfinished.
+            - When you have finished the review and nothing blocks, the LAST line of
+              your comment, on its own after a blank line, must be exactly:
+
+            VERDICT: NO BLOCKING FINDINGS
+
+            - Write nothing after that line. Do not write it if anything blocks, or
+              if you could not finish the review.
           claude_args: '--model ${{ env.CLAUDE_MODEL }} --allowed-tools "Read,Glob,Grep,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)" --effort ${{ env.CLAUDE_EFFORT }}'
 
       # -----------------------------------------------------------------------
@@ -504,8 +532,8 @@ jobs:
              model posted with `gh pr comment` instead of the tracking comment). Scanning
              more can only add BLOCKING, never remove it.
           5. BLOCKING iff at least one BLOCKING-LABELLED finding exists (see
-             `blocking_findings`). Otherwise PASS only on positive evidence that the
-             review finished (below); else UNDETERMINED.
+             `blocking_findings`). Otherwise PASS only if the review states that it
+             finished (below); else UNDETERMINED.
 
              A LABEL, not the word. `No BLOCKING findings`, `No **BLOCKING** findings`,
              `### BLOCKING fix verified — #1 resolved` and `the `ADVISORY` tier` are all
@@ -524,16 +552,16 @@ jobs:
              very prompt must not red its own PR).
 
 
+
              PASS therefore means "a finished review for THIS run contains zero
-             BLOCKING-labelled findings", and finished needs POSITIVE EVIDENCE in the
-             tracking comment (other comments can only block):
-               * an ADVISORY finding label (upper case: `**ADVISORY ...`,
-                 `### ADVISORY ...`, `ADVISORY: ...`, or a heading ending in ADVISORY), or
-               * `No BLOCKING findings.` (also "issues", any case) as a whole sentence:
-                 not quoted, backticked, fenced, or continued with "but ...",
-             with no unticked task-list item and no unclosed fence. A refusal, a
-             usage-limit notice, a working note and an unlabelled "looks good to me"
-             are all UNDETERMINED.
+             BLOCKING-labelled findings", and finished has ONE form of evidence: the
+             tracking comment ends with the line `VERDICT: NO BLOCKING FINDINGS` (bold
+             allowed), flush left, after a blank line, with no unticked task-list item
+             and no unclosed code fence or HTML block. Other comments can only block.
+             Advisory labels and prose such as "No BLOCKING findings." are not
+             evidence: a refusal can carry or quote either. This reads what the
+             reviewer STATED: a comment that ends with the line without having
+             reviewed anything still passes.
 
           I/O: reads JSON lines `{id, login, created_at, html_url, body}` on stdin (the shape
           the workflow's `gh api ... | tojson` emits) and prints ONE JSON object:
@@ -546,6 +574,7 @@ jobs:
           import json
           import re
           import sys
+          import unicodedata
 
           HEADER_FINISHED = re.compile(r"^\*\*Claude finished\b")
           HEADER_ERRORED = re.compile(r"^\*\*Claude encountered an error\b")
@@ -659,8 +688,24 @@ jobs:
               return None
 
 
+          # A label sits at the start or end of its line, so the middle of a huge line
+          # is dropped: the label regexes backtrack badly on crafted long lines.
+          MAX_LINE = 2000
+
+
+          def _normalise(body):
+              """Fold look-alike forms and drop invisible characters (zero width, BOM)."""
+              text = unicodedata.normalize("NFKC", body)
+              text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+              return "\n".join(
+                  line if len(line) <= MAX_LINE or line.lstrip().startswith("|")
+                  else line[:MAX_LINE - 500] + " " + line[-500:]
+                  for line in text.split("\n"))
+
+
           def blocking_findings(body):
               """Return the list of BLOCKING-labelled finding lines in `body`."""
+              body = _normalise(body)
               lines = body.split("\n")
               found = []
               for i, line, fenced in _unfenced_lines(body):
@@ -698,66 +743,46 @@ jobs:
               return False
 
 
-          # Positive evidence that the review finished. Case-sensitive: the prompt
-          # mandates the upper-case label.
-          ADVISORY = re.compile(
-              r"^ {0,3}(?:(?:[-*+]|\d+[.)])\s+)?(?:(?:#{1,6}\s+(?:\d+[.)]\s+)?(?:\*\*|__|\[)?"
-              r"|\*\*|__|\[)ADVISORY(?![A-Za-z])|ADVISORY(?=\s*[:—–]))")
-          ADVISORY_SUFFIX = re.compile(
-              r"^ {0,3}(?:#{1,6}\s.*\bADVISORY|\*\*.*[—–:-]\s*\**\s*ADVISORY)[*_]*\s*$")
-          # "No BLOCKING findings." as a whole sentence. A quote mark, backtick or
-          # "but ..." around it means it is being talked about, not stated.
-          STATEMENT = (r"(?:\*\*|__)?No\s+(?:\*\*|__)?blocking(?:\*\*|__)?\s+(?:findings|issues)"
-                       r"(?:\s+(?:found|identified))?"
-                       r"(?:\s+in\s+this\s+(?:PR|pull request|diff|change))?(?:\*\*|__)?"
-                       r"(?:[.!](?:\*\*|__)?(?=\s|$)|\s*$)")
-          STATEMENT_AT_START = re.compile(
-              r"^ {0,3}(?:(?:[-*+]|\d+[.)])\s+|#{1,6}\s+)?"
-              r"(?:(?:\*\*|__)?(?:verdict|summary|result)(?:\*\*|__)?\s*:(?:\*\*|__)?\s*)?"
-              + STATEMENT, re.I)
-          STATEMENT_AFTER_SENTENCE = re.compile(r"[.!?][*_]*\s+" + STATEMENT, re.I)
-          UNTICKED = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[ \]")
-          HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
+
+          # The only positive evidence that a review finished: this line, alone, last.
+          VERDICT_LINE = "VERDICT: NO BLOCKING FINDINGS"
+          UNTICKED = re.compile(r"^\s*(?:>\s*)*(?:[-*+•]|\d+[.)])\s+(?:\[[\s~./-]{0,3}\]|☐)")
+          FENCE_RUN = re.compile(r"^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}|~{3,})(.*)$")
+          HTML_BLOCKS = (("<!--", "-->"), ("<pre", "</pre"), ("<blockquote", "</blockquote"),
+                         ("<details", "</details"), ("<code", "</code"))
 
 
-          def _advisory_at(lines, i):
-              line = lines[i]
-              if "<short title>" in line:
-                  return False  # the prompt's own template line, quoted back
-              if ADVISORY_SUFFIX.match(line):
-                  return True
-              m = ADVISORY.match(line)
-              if not m:
-                  return False
-              rest = line[m.end():].strip(" *_]:—–-")
-              if not rest:
-                  rest = _next_content(lines, i)
-              return bool(rest.strip()) and not _is_none(rest)
-
-
-          def has_finish_evidence(body):
-              """True when the body carries an ADVISORY finding label or states that
-              nothing blocks. Quoted (`>`) and fenced lines are never evidence."""
-              lines = HTML_COMMENT.sub("", body).split("\n")
-              for i, line, fenced in _unfenced_lines("\n".join(lines)):
-                  if fenced or line.lstrip().startswith(">"):
-                      continue
-                  if (_advisory_at(lines, i) or STATEMENT_AT_START.match(line)
-                          or STATEMENT_AFTER_SENTENCE.search(line)):
-                      return True
-              return False
+          def _outside_fences(text):
+              """(lines outside code fences, whether a fence is still open at the end)."""
+              outside, fence = [], ""
+              for line in text.split("\n"):
+                  m = FENCE_RUN.match(line[:200])
+                  if fence:
+                      if m and m.group(1).startswith(fence) and not m.group(2).strip():
+                          fence = ""
+                  elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+                      fence = m.group(1)
+                  else:
+                      outside.append(line)
+              return outside, bool(fence)
 
 
           def unfinished_reason(body):
               """Why a `Claude finished` tracking comment is not a finished review, or ""."""
-              if sum(1 for line in body.split("\n") if FENCE.match(line)) % 2:
-                  return "has an unclosed code fence (truncated or malformed)."
-              if any(UNTICKED.match(line) for _, line, fenced in _unfenced_lines(body)
-                     if not fenced):
+              text = body.replace("\r\n", "\n").rstrip()
+              lines = text.split("\n")
+              if (lines[-1] not in (VERDICT_LINE, f"**{VERDICT_LINE}**")
+                      or (len(lines) > 1 and lines[-2].strip())):
+                  return (f"does not end with `{VERDICT_LINE}` alone after a blank line: "
+                          "no evidence that the review finished.")
+              outside, open_fence = _outside_fences(text)
+              if open_fence:
+                  return "ends inside an unclosed code fence."
+              prose = re.sub(r"`[^`\n]*`", "", "\n".join(outside)).lower()
+              if any(prose.count(start) > prose.count(end) for start, end in HTML_BLOCKS):
+                  return "ends inside an unclosed HTML block or comment."
+              if any(UNTICKED.match(line[:200]) for line in outside):
                   return "still has unticked items in its task list: the review did not finish."
-              if not has_finish_evidence(body):
-                  return ("carries no evidence of a finished review: no BLOCKING or ADVISORY "
-                          "finding label and no `No BLOCKING findings.` sentence.")
               return ""
 
 
