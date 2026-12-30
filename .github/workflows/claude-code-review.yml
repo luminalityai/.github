@@ -14,7 +14,8 @@ name: Claude Code Review
 #   the action returned without calling the model (no-op)                -> failure
 #   verdict undeterminable (no tracking comment for this run, "Claude
 #     encountered an error", a zero-turn comment, unreadable comments,
-#     or no final `VERDICT: NO BLOCKING FINDINGS` line)                 -> failure
+#     no final `VERDICT: NO BLOCKING FINDINGS` line, or no read of the
+#     change in the run's execution log)                               -> failure
 #   dependabot / fork PR (no token by design), draft                     -> success/skipped,
 #                                                                            no verdict
 #
@@ -266,6 +267,13 @@ jobs:
             - Do not add any HTML comment marker: the workflow derives and records
               the verdict itself.
 
+            ## Read the change first — CHECKED in the run log
+
+            Before judging it, read the change yourself: run
+            `gh pr diff ${{ github.event.pull_request.number }}` on its own, with no pipe,
+            redirect or other command, or Read the changed files. A pass is only
+            accepted when the run log shows such a read.
+
             ## Task list and last line — also MACHINE-READ
 
             - Put on your task list only what your tools let you do (read, search
@@ -365,6 +373,13 @@ jobs:
             - Do not leave an empty `BLOCKING` heading or section.
             - Do not add any HTML comment marker: the workflow derives and records
               the verdict itself.
+
+            ## Read the change first — CHECKED in the run log
+
+            Before judging it, read the change yourself: run
+            `gh pr diff ${{ github.event.pull_request.number }}` on its own, with no pipe,
+            redirect or other command, or Read the changed files. A pass is only
+            accepted when the run log shows such a read.
 
             ## Task list and last line — also MACHINE-READ
 
@@ -558,7 +573,13 @@ jobs:
              tracking comment ends with the line `VERDICT: NO BLOCKING FINDINGS` (bold
              allowed), flush left, after a blank line, with no unticked task-list item
              and no unclosed code fence or HTML block. Other comments can only block.
-             A non-table line over MAX_LINE characters in any of them also holds.
+             A non-table line over MAX_LINE characters in any of them also holds, as
+             does a comment that says the review was not done.
+             The line alone is not enough: the action's execution log must end in a
+             successful result and record a successful read of this pull request's
+             change (`gh pr diff`, `git diff origin/<base>...HEAD`, or Read of a
+             changed file). See `read_problem`. A reviewer that reads and then does
+             not review still passes.
              Advisory labels and prose such as "No BLOCKING findings." are not
              evidence: a refusal can carry or quote either. This reads what the
              reviewer STATED: a comment that ends with the line without having
@@ -574,6 +595,7 @@ jobs:
           import datetime as dt
           import json
           import re
+          import shlex
           import sys
           import unicodedata
 
@@ -769,9 +791,9 @@ jobs:
           # Each quote marker can be matched in only one way: the space after a ">"
           # belongs to the next marker. An optional space on both sides of it made
           # a line of repeated "> " take exponential time.
-          QUOTE_MARKS = r"(?:\s{0,3}>(?:\s{0,4}>)*)?"
-          FENCE_RUN = re.compile(r"^(?P<quote>" + QUOTE_MARKS + r")(?P<indent>\s*)"
-                                 r"(?P<list>(?:[-*+]|\d+[.)])\s+)?(?P<run>`{3,}|~{3,})(?P<info>.*)$")
+          QUOTE_MARKS = r"(?:[ \t]{0,3}>(?:[ \t]{0,4}>)*)?"
+          FENCE_RUN = re.compile(r"^(?P<quote>" + QUOTE_MARKS + r")(?P<indent>[ \t]*)"
+                                 r"(?P<list>(?:[-*+]|\d+[.)])[ \t]+)?(?P<run>`{3,}|~{3,})(?P<info>.*)$")
           QUOTE = re.compile("^" + QUOTE_MARKS)
 
 
@@ -780,7 +802,7 @@ jobs:
               return m["indent"][1:] if m["quote"] else m["indent"]
           # A code span, a comment delimiter, or a tag that hides what follows it.
           HTML_TOKEN = re.compile(
-              r"(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)|(?P<comment><!--)"
+              r"\\[^\n]|(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)|(?P<comment><!--)"
               r"|<(?P<slash>/?)(?P<tag>pre|blockquote|details|code|script|textarea|style)(?=[\s/>]|$)",
               re.I | re.M)
 
@@ -793,14 +815,15 @@ jobs:
               ambiguous, so it counts as in doubt."""
               outside, opener, depth, column = [], "", 0, 0
               for line in text.split("\n"):
-                  m = FENCE_RUN.match(line[:200])
+                  line = line.expandtabs(4)
+                  m = FENCE_RUN.match(line)
                   if not opener:
                       if m and not (m["run"][0] == "`" and "`" in m["info"]):
                           opener, depth = m["run"], m["quote"].count(">")
                           column = len(_indent(m) + (m["list"] or ""))
                       else:
                           outside.append(line)
-                  elif (m and m["run"].startswith(opener) and not m["info"].strip() and not m["list"]
+                  elif (m and m["run"].startswith(opener) and not m["info"].strip(" \t") and not m["list"]
                           and m["quote"].count(">") == depth and column <= len(_indent(m)) <= column + 3):
                       opener = ""
                   elif line.strip():
@@ -808,7 +831,7 @@ jobs:
                       rest = line[len(quote):]
                       if quote and rest[:1].isspace():
                           rest = rest[1:]
-                      if quote.count(">") < depth or (rest.strip() and len(rest) - len(rest.lstrip()) < column):
+                      if quote.count(">") < depth or (rest.strip() and len(rest) - len(rest.lstrip(" ")) < column):
                           return outside, True
               return outside, bool(opener)
 
@@ -823,24 +846,26 @@ jobs:
                   pos = m.end()
                   name = "<!--" if m["comment"] else (m["tag"] or "").lower()
                   if not name:
-                      continue  # a code span
+                      continue  # an escaped character or a code span
                   if m["slash"]:
                       if stack and stack[-1] == name:
                           stack.pop()
-                  elif name in ("<!--", "script", "textarea", "style"):
-                      # Nothing inside these is markup: only their own closer counts.
-                      closer = "-->" if name == "<!--" else "</" + name
-                      end = re.compile(re.escape(closer), re.I).search(prose, pos)
-                      if not end:
+                  elif name == "<!--":
+                      # A comment that starts its line hides until it closes. Mid-line
+                      # it is inline, and GitHub reads a block on a later line as if
+                      # the comment were not there, so hold.
+                      lead = prose[prose.rfind("\n", 0, m.start()) + 1:m.start()]
+                      end = prose.find("-->", pos)
+                      if end < 0 or (lead.strip(" \t") and "\n" in prose[pos:end]):
                           return True
-                      pos = end.end()
+                      pos = end + 3
                   else:
                       stack.append(name)
 
 
           def unfinished_reason(body):
               """Why a `Claude finished` tracking comment is not a finished review, or ""."""
-              text = body.replace("\r\n", "\n").rstrip()
+              text = body.replace("\r\n", "\n").replace("\r", "\n").rstrip()
               lines = text.split("\n")
               if (lines[-1] not in (VERDICT_LINE, f"**{VERDICT_LINE}**")
                       or (len(lines) > 1 and lines[-2].strip())):
@@ -851,9 +876,92 @@ jobs:
                   return "ends inside an unclosed code fence."
               if _unclosed_html("\n".join(outside)):
                   return "ends inside an unclosed HTML block or comment."
-              if any(UNTICKED.match(line[:200]) for line in outside):
+              if any(UNTICKED.match(line) for line in outside):
                   return "still has unticked items in its task list: the review did not finish."
               return ""
+
+
+          # A comment that says the review was not done never passes, whatever follows.
+          NOT_DONE = re.compile(
+              r"^[ \t*_#-]*(?:I\s+(?:could not|couldn['’]t|cannot|can['’]t|was unable to|am unable to"
+              r"|was not able to|am not able to|did not|have not)\s+(?:review|read)\s+(?:this|the)\s+"
+              r"(?:pull request|PR|diff|changes?)|(?:this|the)\s+(?:pull request|PR|review)\s+"
+              r"(?:was not|has not been|could not be)\s+(?:reviewed|completed))"
+              r"(?=[.,;:!*_]|$|\s+(?:because|as|since)\b)", re.I)
+
+
+          def says_not_done(body):
+              return any(NOT_DONE.match(line) for _, line, fenced in _unfenced_lines(body)
+                         if not fenced)
+
+
+          def _is_change_read(name, args, output, repo, pr, base, workspace, changed):
+              """True for one successful tool call that showed this pull request's change."""
+              if name == "Read":
+                  return bool(output.strip()) and args.get("file_path") in {
+                      f"{workspace.rstrip('/')}/{path}" for path in changed}
+              command = args.get("command")
+              if name != "Bash" or not isinstance(command, str):
+                  return False
+              if "diff --git " not in output:
+                  return False
+              words = [w for w in shlex.split(command) if w != "2>&1"]
+              if words[:2] == ["git", "--no-pager"]:
+                  del words[1]
+              if words == ["git", "diff", f"origin/{base}...HEAD"]:
+                  return True
+              if words[:3] != ["gh", "pr", "diff"]:
+                  return False
+              rest = iter(words[3:])
+              for word in rest:
+                  if word in ("--repo", "-R"):
+                      word = "--repo=" + next(rest, "")
+                  elif word == "--color":
+                      word = "--color=" + next(rest, "")
+                  if word not in (str(pr), "--patch", "--color=never", f"--repo={repo}"):
+                      return False
+              return True
+
+
+          def read_problem(path, repo, pr, base, workspace, changed):
+              """"" when the action's execution log shows that the reviewer read the change.
+
+              The log is the SDK's message array: tool calls and their results are
+              recorded by the client, so comment text cannot create one."""
+              unknown = "The execution log of this review is missing, unreadable or in an unknown format."
+              try:
+                  with open(path, encoding="utf-8") as fh:
+                      records = json.load(fh)
+                  last = records[-1]
+                  if last["type"] != "result":
+                      return unknown
+                  if last["subtype"] != "success" or last["is_error"] is not False:
+                      return "The execution log of this review does not end in a successful result."
+                  calls = {}
+                  for record in records:
+                      kind = record.get("type")
+                      if kind not in ("assistant", "user") or record.get("parent_tool_use_id"):
+                          continue
+                      content = record["message"]["content"]
+                      for item in content if isinstance(content, list) else []:
+                          if kind == "assistant" and item.get("type") == "tool_use":
+                              calls[item["id"]] = (item["name"], item["input"])
+                          elif (kind == "user" and item.get("type") == "tool_result"
+                                  and not item.get("is_error") and item.get("tool_use_id") in calls):
+                              output = item.get("content")
+                              if isinstance(output, list):
+                                  output = "\n".join(part.get("text") or "" for part in output)
+                              name, args = calls[item["tool_use_id"]]
+                              try:
+                                  if _is_change_read(name, args, output or "", repo, pr, base,
+                                                     workspace, changed):
+                                      return ""
+                              except ValueError:  # a command with unbalanced quotes
+                                  continue
+              except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+                  return unknown
+              return ("The execution log shows no successful read of this pull request's change "
+                      "(`gh pr diff` on its own, or a changed file).")
 
 
           def _ts(value):
@@ -876,7 +984,7 @@ jobs:
           SKEW_SECONDS = 30
 
 
-          def derive(comments, author, run_id, since=None):
+          def derive(comments, author, run_id, since=None, log_problem="No execution log was given."):
               run_link = re.compile(r"/actions/runs/" + re.escape(str(run_id)) + r"(?!\d)")
               since_ts = _ts(since) if since else None
               if since_ts is not None:
@@ -945,10 +1053,14 @@ jobs:
                   if any(has_long_line(b) for b in bodies):
                       why = (f"(or another from this run) has a line over {MAX_LINE} characters, "
                              "which cannot be fully scanned.")
+                  elif says_not_done(body):
+                      why = "says that the review was not done."
                   else:
                       why = unfinished_reason(body)
                   if why:
                       out["reason"] = f"The reviewer's comment for this run {why}"
+                  elif log_problem:
+                      out["reason"] = log_problem
                   else:
                       out["verdict"] = "PASS"
                       out["reason"] = "A finished review with zero BLOCKING-labelled findings."
@@ -960,13 +1072,24 @@ jobs:
               ap.add_argument("--author", required=True)
               ap.add_argument("--run-id", required=True)
               ap.add_argument("--since", default="")
+              for option in ("--execution-file", "--repo", "--pr", "--base", "--workspace",
+                             "--changed-files"):
+                  ap.add_argument(option, default="")
               a = ap.parse_args()
+              changed = []
+              try:
+                  with open(a.changed_files, encoding="utf-8") as fh:
+                      changed = [line for line in fh.read().split("\n") if line]
+              except OSError:
+                  pass  # only a `gh pr diff` can then count as a read
               comments = []
               for line in sys.stdin:
                   line = line.strip()
                   if line:
                       comments.append(json.loads(line))
-              print(json.dumps(derive(comments, a.author, a.run_id, a.since or None)))
+              print(json.dumps(derive(
+                  comments, a.author, a.run_id, a.since or None,
+                  read_problem(a.execution_file, a.repo, a.pr, a.base, a.workspace, changed))))
 
 
           if __name__ == "__main__":
@@ -991,6 +1114,10 @@ jobs:
           REVIEW_CONCLUSION: ${{ steps.review_retry.outputs.conclusion || steps.review.outputs.conclusion }}
           REVIEW_AUTHOR: ${{ inputs.review-author }}
           WINDOW_START: ${{ steps.review_window.outputs.started_at }}
+          # The log of the attempt that succeeded; a pass needs its tool records.
+          EXECUTION_FILE: ${{ steps.review.outcome == 'success' && steps.review.outputs.execution_file || steps.review_retry.outputs.execution_file }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          WORKSPACE: ${{ github.workspace }}
         run: |
           set -uo pipefail
 
@@ -1053,8 +1180,14 @@ jobs:
           # The parser prints ONE JSON object. Comment text never reaches stdout
           # (a body line starting `::` would otherwise be a workflow command);
           # the BLOCKING finding titles go to the step summary only.
+          # Which files a Read may count for. A failure leaves only `gh pr diff`.
+          changed="${parser%/*}/changed-files"
+          gh api --paginate "repos/${REPO}/pulls/${PR}/files" --jq '.[].filename' > "$changed" 2>/dev/null || : > "$changed"
+
           if ! result=$(printf '%s\n' "$raw" | python3 "$parser" \
-               --author "$REVIEW_AUTHOR" --run-id "$RUN_ID" --since "$WINDOW_START"); then
+               --author "$REVIEW_AUTHOR" --run-id "$RUN_ID" --since "$WINDOW_START" \
+               --execution-file "${EXECUTION_FILE:-}" --repo "$REPO" --pr "$PR" \
+               --base "${BASE_REF:-}" --workspace "${WORKSPACE:-}" --changed-files "$changed"); then
             fail_closed "The verdict parser failed while reading the comments on PR #${PR}."
           fi
 
