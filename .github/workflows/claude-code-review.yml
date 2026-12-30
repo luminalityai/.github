@@ -590,7 +590,7 @@ jobs:
           LABEL = re.compile(r"^BLOCKING(?![A-Za-z])(?P<words>\s+(?:findings?|issues?|defects?))?", re.I)
           WRAP_CLOSE = re.compile(r"^(?P<close>[*_\])]*)")
           DELIM = re.compile(r"^[:—–-]")
-          SUFFIX = re.compile(r"(?:[—–:-]\s*\**\s*BLOCKING|\(\s*BLOCKING\s*\)|\[\s*BLOCKING\s*\])\s*[*_]*\s*$")
+          SUFFIX = re.compile(r"(?:[—–:-]\s*(?:\*+\s*)?BLOCKING|\(\s*BLOCKING\s*\)|\[\s*BLOCKING\s*\])\s*(?:[*_]+\s*)?$")
           NONE_TEXT = re.compile(
               r"^(?:none|nothing|n/?a|0|zero|nil|"
               r"no(?:\s+blocking)?\s+(?:findings?|issues?|defects?|problems?|concerns?)"
@@ -766,9 +766,18 @@ jobs:
           VERDICT_LINE = "VERDICT: NO BLOCKING FINDINGS"
           UNTICKED = re.compile(r"^\s*(?:>\s*)*(?:[-*+•]|\d+[.)])\s+(?:\[[\s~./-]{0,3}\]|☐)")
 
-          FENCE_RUN = re.compile(r"^(?P<quote>(?:\s{0,3}>\s?)*)(?P<indent>\s*)"
+          # Each quote marker can be matched in only one way: the space after a ">"
+          # belongs to the next marker. An optional space on both sides of it made
+          # a line of repeated "> " take exponential time.
+          QUOTE_MARKS = r"(?:\s{0,3}>(?:\s{0,4}>)*)?"
+          FENCE_RUN = re.compile(r"^(?P<quote>" + QUOTE_MARKS + r")(?P<indent>\s*)"
                                  r"(?P<list>(?:[-*+]|\d+[.)])\s+)?(?P<run>`{3,}|~{3,})(?P<info>.*)$")
-          QUOTE = re.compile(r"^(?:\s{0,3}>\s?)*")
+          QUOTE = re.compile("^" + QUOTE_MARKS)
+
+
+          def _indent(m):
+              """A fence line's indent, not counting the one space a quote marker takes."""
+              return m["indent"][1:] if m["quote"] else m["indent"]
           # A code span, a comment delimiter, or a tag that hides what follows it.
           HTML_TOKEN = re.compile(
               r"(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)|(?P<comment><!--)"
@@ -788,15 +797,17 @@ jobs:
                   if not opener:
                       if m and not (m["run"][0] == "`" and "`" in m["info"]):
                           opener, depth = m["run"], m["quote"].count(">")
-                          column = len(m["indent"] + (m["list"] or ""))
+                          column = len(_indent(m) + (m["list"] or ""))
                       else:
                           outside.append(line)
                   elif (m and m["run"].startswith(opener) and not m["info"].strip() and not m["list"]
-                          and m["quote"].count(">") == depth and column <= len(m["indent"]) <= column + 3):
+                          and m["quote"].count(">") == depth and column <= len(_indent(m)) <= column + 3):
                       opener = ""
                   elif line.strip():
                       quote = QUOTE.match(line).group()
                       rest = line[len(quote):]
+                      if quote and rest[:1].isspace():
+                          rest = rest[1:]
                       if quote.count(">") < depth or (rest.strip() and len(rest) - len(rest.lstrip()) < column):
                           return outside, True
               return outside, bool(opener)

@@ -618,13 +618,13 @@ def main():
     crafted = ["### \u2014 BLOCKING" + " " * 60000 + "x", "### " + " " * 60000 + "x", "**" + "-" * 60000 + " x", "**:" + " " * 60000 + "x",
                "BLOCKING" + " " * 60000 + "x", "- " + "*" * 60000 + " x",
                "| " + "` `` ``` " * 6000, "| " + "`" * 60000 + " x",
-               "| " + "<pre " * 12000]
+               "| " + "<pre " * 12000, ("\u2014 BLOCKING" + " " * 1900 + "x\n") * 32]
     started = time.monotonic()
     for text in crafted:
         dv.derive([{"login": REVIEW_AUTHOR, "created_at": IN_WINDOW, "body": lane("text\n" + text)}],
                   REVIEW_AUTHOR, RUN_ID, WINDOW_START)
     took = time.monotonic() - started
-    check("nine crafted 60,000-character lines parse in under 5s", took < 5, f"{took:.1f}s")
+    check("ten crafted bodies of 60,000 characters parse in under 5s", took < 5, f"{took:.1f}s")
 
     print("containers and long lines (holds):")
     fence = "```"
@@ -705,6 +705,39 @@ def main():
                           "body": lane("text\n" + text + end)}],
                         REVIEW_AUTHOR, RUN_ID, WINDOW_START)
         check(f"{text[:40]!r} + verdict line -> never PASS", got["verdict"] != "PASS")
+
+    # ---- Parse time. A crafted line must not stall the check. ----
+    # The parser runs in a child with a generous limit: a backtracking pattern
+    # needs far longer than any limit on these lines, a linear one milliseconds.
+    print("parse time (bounded child process):")
+    fence = "```"
+    CRAFTED = {
+        "40 quote markers with spaces": "> " * 40 + "x",
+        "400 quote markers with spaces": "> " * 400 + "x",
+        "400 quote markers without spaces": ">" * 400 + "x",
+        "spaces before each marker": " >" * 400 + "x",
+        "tabs after each marker": ">\t" * 300 + "x",
+        "tabs before each marker": "\t>" * 300 + "x",
+        "list marker, then quote markers": "- " + "> " * 300 + "x",
+        "quote markers, then a list marker": "> " * 300 + "- x",
+        "numbered list inside quote markers": "> " * 60 + "1. " + "> " * 60 + "x",
+        "mixed spaces, tabs and list markers": " > \t>- " * 100 + "x",
+        "markers on a line that leaves a fence": "> " + fence + "\n" + "> " * 400 + "x",
+    }
+    with tempfile.TemporaryDirectory() as d:
+        parser_path = stage_parser(src, d)
+        for name, text in CRAFTED.items():
+            row = json.dumps({"login": REVIEW_AUTHOR, "created_at": IN_WINDOW,
+                              "body": lane("Read it.\n\n" + text + "\n\n" + V)})
+            try:
+                proc = subprocess.run(
+                    [sys.executable, parser_path, "--author", REVIEW_AUTHOR, "--run-id", RUN_ID,
+                     "--since", WINDOW_START],
+                    input=row + "\n", capture_output=True, text=True, timeout=10)
+                got = json.loads(proc.stdout)["verdict"] if proc.returncode == 0 else "crashed"
+            except subprocess.TimeoutExpired:
+                got = "still running after 10s"
+            check(f"{name} -> parsed", got in ("PASS", "UNDETERMINED"), got)
 
     # ---- FORGERY. Only the workflow authors an accepted marker. ----
     rc, out, _, _ = run_derive(src, [("mallory", "Looks fine!\n\n" + marker("PASS"))])
