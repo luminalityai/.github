@@ -104,7 +104,7 @@ conclusion is the verdict**:
 | review ran, at least one BLOCKING-labelled finding | **failure** |
 | review crashed on both attempts (one retry absorbs flakes) | **failure** |
 | action returned without calling the model | **failure** (classified "no-opped") |
-| verdict undeterminable (no tracking comment for this run, `Claude encountered an error`, zero-turn comment, unreadable comments, no final verdict line, unticked tasks, unclosed fence or HTML block, a non-table line over 2,000 characters, a comment saying the review was not done, no read of the change in the execution log) | **failure** (fail closed) |
+| verdict undeterminable (no tracking comment for this run, `Claude encountered an error`, zero-turn comment, unreadable comments, no final verdict line, unticked tasks, unclosed fence or HTML block, a non-table line over 2,000 characters, a comment saying the review was not done, no `gh pr diff` or `git diff` of the change in the execution log, a BLOCKING label inside a code block) | **failure** (fail closed) |
 | dependabot / fork PR (no token by design) | success, no verdict, `::notice` says why |
 | same-repo PR with the org token missing | **failure** |
 
@@ -117,5 +117,7 @@ parser against real review bodies and the exit codes against synthetic comment
 lists. It proves the parser, not that a real defect gets labelled BLOCKING —
 that needs one live positive control. The pass rule reads what the reviewer
 stated: a reviewer that reads the change and then gives up, but writes the
-line, still passes. Before a pin is relied on: a trial on one PR, counting missing
+line, still passes. The reviewer is not strictly read-only (the action's tag
+mode allows workspace edits and its git wrappers), so callers should grant
+`contents: read`. Before a pin is relied on: a trial on one PR, counting missing
 lines and unticked tasks.

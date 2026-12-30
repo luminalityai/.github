@@ -172,8 +172,6 @@ V = "VERDICT: NO BLOCKING FINDINGS"
 CLEAN = "Read the diff and the callers.\n\n" + V
 
 
-WORKSPACE = "/work/example"
-CHANGED = ["app/a.rb", "README.md"]
 DIFF = "diff --git a/app/a.rb b/app/a.rb\n+x"
 
 
@@ -240,7 +238,7 @@ def fixture(name, run_id=RUN_ID):
 
 def run_derive(src, comments, nonce="99-1", run_id=RUN_ID, gh_ok=True,
                conclusion="success", author=REVIEW_AUTHOR, window=WINDOW_START,
-               staged=True, execution=GOOD_LOG, changed=CHANGED):
+               staged=True, execution=GOOD_LOG):
     """Execute the DERIVE step against a stubbed comment list.
 
     `comments` items are a body (attributed to `author`, created inside the
@@ -275,9 +273,7 @@ def run_derive(src, comments, nonce="99-1", run_id=RUN_ID, gh_ok=True,
                 fh.write("#!/bin/sh\nexit 1\n")
             else:
                 lines = "\n".join(json.dumps(r) for r in rows)
-                files = "\n".join(changed)
-                fh.write("#!/bin/sh\ncase \"$*\" in *pulls/*) cat <<'EOF'\n" + files
-                         + "\nEOF\n;; *) cat <<'EOF'\n" + lines + "\nEOF\n;; esac\n")
+                fh.write("#!/bin/sh\ncat <<'EOF'\n" + lines + "\nEOF\n")
         os.chmod(gh, 0o755)
         execution_file = os.path.join(d, "execution.json")
         if execution is not None:
@@ -299,7 +295,6 @@ def run_derive(src, comments, nonce="99-1", run_id=RUN_ID, gh_ok=True,
             "WINDOW_START": window,
             "EXECUTION_FILE": execution_file,
             "BASE_REF": "main",
-            "WORKSPACE": WORKSPACE,
         })
         outputs = {}
         with open(out) as fh:
@@ -538,7 +533,7 @@ def main():
     rc, _, _ = derive_end_to_end(src, [lane("Pasted diff:\n\n```diff\n+ x\n\n**BLOCKING — real defect after an unclosed fence**\n")])
     check("an UNCLOSED fence does not hide a later BLOCKING label -> exit 1", rc == 1, f"got {rc}")
     rc, _, _ = derive_end_to_end(src, [lane("Fine.\n\n```\n**BLOCKING — quoted in a closed fence**\n```\n\n" + V)])
-    check("a BLOCKING label inside a CLOSED fence is ignored -> exit 0", rc == 0, f"got {rc}")
+    check("a BLOCKING label inside a CLOSED fence holds -> exit 1", rc == 1, f"got {rc}")
 
     rc, _, _ = derive_end_to_end(src, [lane("- [x] Review\n\nSee below."),
                                        "**BLOCKING — nil deref in `load`.**"])
@@ -775,14 +770,13 @@ def main():
 
     # ---- The verdict line is not enough: the run log must show a read. ----
     print("execution log evidence:")
-    read = {"file_path": WORKSPACE + "/app/a.rb"}
+    read = {"file_path": "/work/example/app/a.rb"}
     diff = lambda command, output=DIFF, **kw: log(tool_call("Bash", {"command": command}, output, **kw))
     COUNTS = {
         "gh pr diff": GOOD_LOG,
         "gh pr diff without a number": diff("gh pr diff"),
         "gh pr diff with repo and flags": diff("gh pr diff 1 -R luminalityai/example --color never 2>&1"),
         "git diff against the base": diff("git diff origin/main...HEAD"),
-        "read of a changed file": log(tool_call("Read", read, "1: x")),
         "large diff, preview only": diff("gh pr diff 1", "<persisted-output>\nPreview:\n" + DIFF),
         "result as text blocks": diff("gh pr diff 1", [{"type": "text", "text": DIFF}]),
         "a failed call, then a good one": log(
@@ -817,8 +811,12 @@ def main():
         "two lines": diff("gh pr diff 2\necho 'diff --git x'"),
         "another base": diff("git diff origin/other...HEAD"),
         "echo of a diff": diff("echo 'diff --git a b'"),
-        "read of an unchanged file": log(tool_call("Read", {"file_path": WORKSPACE + "/CLAUDE.md"}, "x")),
-        "read outside the checkout": log(tool_call("Read", {"file_path": "/tmp/app/a.rb"}, "x")),
+        "read of a changed file": log(tool_call("Read", read, "1: x")),
+        "read of the base copy of CLAUDE.md": log(tool_call("Read", {"file_path": "/work/example/CLAUDE.md"}, "x")),
+        "read that found nothing": log(tool_call("Read", read, "<system-reminder>file is empty</system-reminder>")),
+        "another tool with a command": log(tool_call("mcp__x__run", {"command": "gh pr diff 1"}, DIFF)),
+        "git --no-pager": diff("git --no-pager diff origin/main...HEAD"),
+        "git log": diff("git log -p origin/main..HEAD"),
         "a subagent's read": diff("gh pr diff 1", DIFF, parent="task1"),
         "gh pr view only": diff("gh pr view 1"),
     }
@@ -839,6 +837,20 @@ def main():
         rc, _, _, outs = run_derive(src, [lane(text + "\n\n" + V)])
         check(f"{text!r} -> PASS", rc == 0, f"outputs={outs!r}")
 
+    for name, text in {
+        "opener alone between blank lines in a pre block": "<pre>\n\n`<!--`\n\n</pre>",
+        "look-alike label inside a code block": "```\n**BLOCK\u200bING \u2014 x**\n```",
+    }.items():
+        rc, _, _, outs = run_derive(src, [lane("Read it.\n\n" + text + "\n\n" + V)])
+        check(f"{name} -> held", rc == 1 and "marker" not in outs, f"outputs={outs!r}")
+    for name, mark in (("ideographic-space", "\u3000"), ("no-break-space", "\u00a0")):
+        text = f"{mark}```\nI could not review this pull request.\n{mark}```"
+        rc, _, _, outs = run_derive(src, [lane(text + "\n\n" + V)])
+        check(f"not done between {name} fence lines -> held", rc == 1 and "marker" not in outs,
+              f"outputs={outs!r}")
+    rc, _, _, outs = run_derive(src, [lane("```\nI could not review this PR.\n```\n\n" + V)])
+    check("not done quoted in a code block -> held", rc == 1 and "marker" not in outs, f"outputs={outs!r}")
+
     print("fences and escapes as GitHub reads them (holds):")
     fence = "```"
     for name, text in {
@@ -856,8 +868,37 @@ def main():
     }.items():
         rc, _, _, outs = run_derive(src, [lane("Read it.\n\n" + text + "\n\n" + V)])
         check(f"{name} -> held", rc == 1 and "marker" not in outs, f"outputs={outs!r}")
-    rc, _, _, outs = run_derive(src, [lane("Uses `a\\` and \\<!-- literal.\n\n" + V)])
-    check("escaped opener and a code span ending in a backslash -> PASS", rc == 0, f"outputs={outs!r}")
+    rc, _, _, outs = run_derive(src, [lane("Uses `a\\` and `b`.\n\n" + V)])
+    check("a code span ending in a backslash -> PASS", rc == 0, f"outputs={outs!r}")
+
+    print("hidden or misread text (holds):")
+    label = "### BLOCKING \u2014 data loss"
+    for name, text in {
+        "label between ideographic-space fences": "\u3000" + fence + "\n" + label + "\n\u3000" + fence,
+        "label between no-break-space fences": "\u00a0" + fence + "\n" + label + "\n\u00a0" + fence,
+        "label between nested-backtick fences":
+            "````\n```\n````\n" + label + "\n````\n```\n````",
+        "bold label in a closed fence": fence + "\n**Blocking:** x\n" + fence,
+        "escaped opener": "\\<!-- not really",
+        "escaped opener inside raw HTML": "<div>\n\\<!--\n</div>",
+        "backticked opener inside raw HTML": "<div>\n`<!--`\n</div>",
+        "backticked opener in a quoted raw block": "> <p>\n> `<pre>`",
+        "backticked opener after a blank line in a pre block": "<pre>\n\n`<!--`\n</pre>",
+        "processing instruction": "<?x",
+        "CDATA": "<![CDATA[",
+        "declaration": "<!DOCTYPE x",
+    }.items():
+        rc, _, _, outs = run_derive(src, [lane("Read it.\n\n" + text + "\n\n" + V)])
+        check(f"{name} -> held", rc == 1 and "marker" not in outs, f"outputs={outs!r}")
+    rc, _, _, outs = run_derive(src, [lane(CLEAN), "```\n" + label + "\n```"])
+    check("label in a code block in another comment -> held", rc == 1 and "marker" not in outs)
+    for name, text in {
+        "snippet with a blocking key": fence + "yaml\nblocking: true\n" + fence,
+        "snippet with the prompt's template": fence + "\n**BLOCKING \u2014 <short title>**\n" + fence,
+        "raw HTML and plain code spans": "<details><summary>notes</summary>\n\nUses `x`.\n\n</details>",
+    }.items():
+        rc, _, _, outs = run_derive(src, [lane(text + "\n\n" + V)])
+        check(f"{name} -> PASS", rc == 0, f"outputs={outs!r}")
 
     # The suffix pattern itself, on lines past the limit that hides its cost.
     with tempfile.TemporaryDirectory() as d:
@@ -971,8 +1012,10 @@ def main():
               any(line.strip() == V for line in prompt.split("\n")))
         check(f"'{step}' prompt forbids an HTML comment marker, not the verdict line",
               "Do not add any HTML comment marker" in prompt and "verdict marker or" not in prompt)
-        check(f"'{step}' prompt says how the change must be read",
-              "gh pr diff ${{ github.event.pull_request.number }}" in prompt)
+        check(f"'{step}' prompt names both commands that count, and no other reader",
+              "gh pr diff ${{ github.event.pull_request.number }}" in prompt
+              and "git diff origin/${{ github.event.pull_request.base.ref }}...HEAD" in prompt
+              and "not Read or Grep" in prompt and "Read the changed files" not in prompt)
         check(f"'{step}' prompt keeps unrunnable work off the task list",
               '"Not verified: ..." text, not as a task' in prompt)
         check(f"'{step}' prompt directs the review into the tracking comment",

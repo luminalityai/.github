@@ -269,10 +269,16 @@ jobs:
 
             ## Read the change first — CHECKED in the run log
 
-            Before judging it, read the change yourself: run
-            `gh pr diff ${{ github.event.pull_request.number }}` on its own, with no pipe,
-            redirect or other command, or Read the changed files. A pass is only
-            accepted when the run log shows such a read.
+            Before judging it, run one of these two commands, on its own:
+
+                gh pr diff ${{ github.event.pull_request.number }}
+                git diff origin/${{ github.event.pull_request.base.ref }}...HEAD
+
+            A pass is accepted only when the run log shows one of them succeeding and
+            printing a diff. The only extras allowed are `--repo ${{ github.repository }}`,
+            `--patch`, `--color never` (these three for `gh`) and `2>&1`. Nothing else
+            counts: not a pipe, redirect or second command, not `git log` or `git show`,
+            not Read or Grep.
 
             ## Task list and last line — also MACHINE-READ
 
@@ -288,11 +294,12 @@ jobs:
 
             - Write nothing after that line. Do not write it if anything blocks, or
               if you could not finish the review.
-          # Read/Glob/Grep let the reviewer inspect the checked-out source
-          # (type defs, tests, the CLAUDE.md the prompt references) instead of
-          # reasoning from `gh pr diff` alone. Deliberately read-only — no Edit
-          # or mutating Bash — so the workflow stays fork-safe and resistant to
-          # prompt injection from untrusted PR content.
+          # Read/Glob/Grep let the reviewer inspect the checked-out source (type defs,
+          # tests, the CLAUDE.md the prompt references) instead of reasoning from
+          # `gh pr diff` alone. The reviewer is NOT strictly read-only: the action's
+          # tag mode also allows edits inside the workspace and its own git wrapper
+          # scripts. What keeps it from pushing is the job token, so a caller should
+          # grant `contents: read`. Treat PR content as untrusted.
           claude_args: '--model ${{ env.CLAUDE_MODEL }} --allowed-tools "Read,Glob,Grep,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)" --effort ${{ env.CLAUDE_EFFORT }}'
 
       # Retry once before giving up. A transient upstream blip (the Bun crash,
@@ -376,10 +383,16 @@ jobs:
 
             ## Read the change first — CHECKED in the run log
 
-            Before judging it, read the change yourself: run
-            `gh pr diff ${{ github.event.pull_request.number }}` on its own, with no pipe,
-            redirect or other command, or Read the changed files. A pass is only
-            accepted when the run log shows such a read.
+            Before judging it, run one of these two commands, on its own:
+
+                gh pr diff ${{ github.event.pull_request.number }}
+                git diff origin/${{ github.event.pull_request.base.ref }}...HEAD
+
+            A pass is accepted only when the run log shows one of them succeeding and
+            printing a diff. The only extras allowed are `--repo ${{ github.repository }}`,
+            `--patch`, `--color never` (these three for `gh`) and `2>&1`. Nothing else
+            counts: not a pipe, redirect or second command, not `git log` or `git show`,
+            not Read or Grep.
 
             ## Task list and last line — also MACHINE-READ
 
@@ -496,8 +509,7 @@ jobs:
 
       # The parser lives INLINE: a reusable workflow runs in the CALLER's
       # checkout, so a script file in luminalityai/.github would not exist at
-      # runtime (and this repo is private, so it cannot be fetched with the
-      # caller's token). tests/review-gate-exit-codes.py executes this step and
+      # runtime, and nothing fetches it. tests/review-gate-exit-codes.py executes this step and
       # imports the file it writes, so the tested parser is the shipped one.
       - name: Stage the verdict parser
         if: >-
@@ -577,8 +589,9 @@ jobs:
              does a comment that says the review was not done.
              The line alone is not enough: the action's execution log must end in a
              successful result and record a successful read of this pull request's
-             change (`gh pr diff`, `git diff origin/<base>...HEAD`, or Read of a
-             changed file). See `read_problem`. A reviewer that reads and then does
+             change (`gh pr diff` or `git diff origin/<base>...HEAD`, alone; whether
+             the latter works on this shallow checkout is not verified). A label
+             inside a code block holds. See `read_problem`. A reviewer that reads and then does
              not review still passes.
              Advisory labels and prose such as "No BLOCKING findings." are not
              evidence: a refusal can carry or quote either. This reads what the
@@ -767,6 +780,22 @@ jobs:
               return found + [f for f in _scan(_fold(body)) if _fold(f) not in seen]
 
 
+          def label_in_code(body):
+              """True when a BLOCKING label sits where the fence reading ignores it.
+
+              Where a fence starts and ends is easy to get wrong (nested backticks,
+              unusual spaces), so such a label never passes. Prose like `blocking: true`
+              in a snippet does not count: upper case, or label markup, is needed."""
+              for text in (body, _fold(body)):
+                  for _, line, fenced in _unfenced_lines(text):
+                      if len(line) > MAX_LINE:
+                          line = line[:MAX_LINE - 500] + " " + line[-500:]
+                      if (fenced and ("BLOCKING" in line or line.lstrip().startswith(("#", "**", "__", "[")))
+                              and _label_kind(line) in ("finding", "section")):
+                          return True
+              return False
+
+
           def has_substance(body):
               """True when the body holds something beyond the tracking scaffolding."""
               for _, line, fenced in _unfenced_lines(body):
@@ -802,8 +831,8 @@ jobs:
               return m["indent"][1:] if m["quote"] else m["indent"]
           # A code span, a comment delimiter, or a tag that hides what follows it.
           HTML_TOKEN = re.compile(
-              r"\\[^\n]|(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)|(?P<comment><!--)"
-              r"|<(?P<slash>/?)(?P<tag>pre|blockquote|details|code|script|textarea|style)(?=[\s/>]|$)",
+              r"\\[`\\]|(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)|(?P<comment><!--)"
+              r"|<(?P<slash>/?)(?P<tag>pre|blockquote|details|code|script|textarea|style)(?=[\s/>]|$)|(?P<other><\?|<!(?!--))",
               re.I | re.M)
 
 
@@ -836,14 +865,38 @@ jobs:
               return outside, bool(opener)
 
 
+          # A line that starts an HTML tag, also after quote or list markers.
+          RAW_HTML_LINE = re.compile(r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*<[A-Za-z/!?]", re.M)
+
+
+          # These blocks run on past blank lines until their own closing tag.
+          OPEN_LITERAL_BLOCK = re.compile(
+              r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*<(pre|script|style|textarea)\b(?![^\n]*</\1)",
+              re.M | re.I)
+
+
+          def _raw_blocks_as_literal(prose):
+              """In a raw HTML block backticks and backslashes are literal text, so
+              nothing there may be skipped as a code span or an escape."""
+              chunks = re.split(r"(\n[ \t]*\n)", prose)
+              everywhere = bool(OPEN_LITERAL_BLOCK.search(prose))
+              return "".join(
+                  chunk.replace("`", "'").replace("\\", "'")
+                  if everywhere or RAW_HTML_LINE.search(chunk) else chunk
+                  for chunk in chunks)
+
+
           def _unclosed_html(prose):
               """True when a comment or tag opened in `prose` is never closed after it."""
+              prose = _raw_blocks_as_literal(prose)
               stack, pos = [], 0
               while True:
                   m = HTML_TOKEN.search(prose, pos)
                   if not m:
                       return bool(stack)
                   pos = m.end()
+                  if m["other"]:
+                      return True  # `<?` and `<!` constructs hide text too: hold
                   name = "<!--" if m["comment"] else (m["tag"] or "").lower()
                   if not name:
                       continue  # an escaped character or a code span
@@ -891,23 +944,21 @@ jobs:
 
 
           def says_not_done(body):
-              return any(NOT_DONE.match(line) for _, line, fenced in _unfenced_lines(body)
-                         if not fenced)
+              """Fenced lines count too: a misread fence must not hide the sentence."""
+              return any(NOT_DONE.match(line) for _, line, _ in _unfenced_lines(body))
 
 
-          def _is_change_read(name, args, output, repo, pr, base, workspace, changed):
-              """True for one successful tool call that showed this pull request's change."""
-              if name == "Read":
-                  return bool(output.strip()) and args.get("file_path") in {
-                      f"{workspace.rstrip('/')}/{path}" for path in changed}
+          def _is_change_read(name, args, output, repo, pr, base):
+              """True for one successful tool call that showed this pull request's change.
+
+              Read never counts: it shows a file, not what changed, and the action puts
+              base-branch copies of its config paths in the checkout."""
               command = args.get("command")
               if name != "Bash" or not isinstance(command, str):
                   return False
               if "diff --git " not in output:
                   return False
               words = [w for w in shlex.split(command) if w != "2>&1"]
-              if words[:2] == ["git", "--no-pager"]:
-                  del words[1]
               if words == ["git", "diff", f"origin/{base}...HEAD"]:
                   return True
               if words[:3] != ["gh", "pr", "diff"]:
@@ -923,7 +974,7 @@ jobs:
               return True
 
 
-          def read_problem(path, repo, pr, base, workspace, changed):
+          def read_problem(path, repo, pr, base):
               """"" when the action's execution log shows that the reviewer read the change.
 
               The log is the SDK's message array: tool calls and their results are
@@ -953,15 +1004,14 @@ jobs:
                                   output = "\n".join(part.get("text") or "" for part in output)
                               name, args = calls[item["tool_use_id"]]
                               try:
-                                  if _is_change_read(name, args, output or "", repo, pr, base,
-                                                     workspace, changed):
+                                  if _is_change_read(name, args, output or "", repo, pr, base):
                                       return ""
                               except ValueError:  # a command with unbalanced quotes
                                   continue
               except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
                   return unknown
               return ("The execution log shows no successful read of this pull request's change "
-                      "(`gh pr diff` on its own, or a changed file).")
+                      "(`gh pr diff` or `git diff origin/<base>...HEAD`, on its own).")
 
 
           def _ts(value):
@@ -1053,6 +1103,9 @@ jobs:
                   if any(has_long_line(b) for b in bodies):
                       why = (f"(or another from this run) has a line over {MAX_LINE} characters, "
                              "which cannot be fully scanned.")
+                  elif any(label_in_code(b) for b in bodies):
+                      why = ("(or another from this run) has a BLOCKING label inside a code block, "
+                             "which may be visible to a reader.")
                   elif says_not_done(body):
                       why = "says that the review was not done."
                   else:
@@ -1072,16 +1125,9 @@ jobs:
               ap.add_argument("--author", required=True)
               ap.add_argument("--run-id", required=True)
               ap.add_argument("--since", default="")
-              for option in ("--execution-file", "--repo", "--pr", "--base", "--workspace",
-                             "--changed-files"):
+              for option in ("--execution-file", "--repo", "--pr", "--base"):
                   ap.add_argument(option, default="")
               a = ap.parse_args()
-              changed = []
-              try:
-                  with open(a.changed_files, encoding="utf-8") as fh:
-                      changed = [line for line in fh.read().split("\n") if line]
-              except OSError:
-                  pass  # only a `gh pr diff` can then count as a read
               comments = []
               for line in sys.stdin:
                   line = line.strip()
@@ -1089,7 +1135,7 @@ jobs:
                       comments.append(json.loads(line))
               print(json.dumps(derive(
                   comments, a.author, a.run_id, a.since or None,
-                  read_problem(a.execution_file, a.repo, a.pr, a.base, a.workspace, changed))))
+                  read_problem(a.execution_file, a.repo, a.pr, a.base))))
 
 
           if __name__ == "__main__":
@@ -1117,7 +1163,6 @@ jobs:
           # The log of the attempt that succeeded; a pass needs its tool records.
           EXECUTION_FILE: ${{ steps.review.outcome == 'success' && steps.review.outputs.execution_file || steps.review_retry.outputs.execution_file }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          WORKSPACE: ${{ github.workspace }}
         run: |
           set -uo pipefail
 
@@ -1180,14 +1225,10 @@ jobs:
           # The parser prints ONE JSON object. Comment text never reaches stdout
           # (a body line starting `::` would otherwise be a workflow command);
           # the BLOCKING finding titles go to the step summary only.
-          # Which files a Read may count for. A failure leaves only `gh pr diff`.
-          changed="${parser%/*}/changed-files"
-          gh api --paginate "repos/${REPO}/pulls/${PR}/files" --jq '.[].filename' > "$changed" 2>/dev/null || : > "$changed"
-
           if ! result=$(printf '%s\n' "$raw" | python3 "$parser" \
                --author "$REVIEW_AUTHOR" --run-id "$RUN_ID" --since "$WINDOW_START" \
                --execution-file "${EXECUTION_FILE:-}" --repo "$REPO" --pr "$PR" \
-               --base "${BASE_REF:-}" --workspace "${WORKSPACE:-}" --changed-files "$changed"); then
+               --base "${BASE_REF:-}"); then
             fail_closed "The verdict parser failed while reading the comments on PR #${PR}."
           fi
 
