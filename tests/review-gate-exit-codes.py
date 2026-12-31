@@ -674,6 +674,9 @@ def main():
         "list fence left, then its delimiter again": "- " + fence + "\nprose\n  " + fence + end,
         "another tag's closer does not close": "<pre> x </code>" + end,
         "over-long prose line": "a" * 2001 + end,
+        "backticked closer after a closed raw block": "<pre>\nx\n</pre>\n\n<details>\n\n`</details>`" + end,
+        "backticked opener in a second raw block": "<pre>\nx\n</pre>\n\n<pre>\n\n`<!--`\n</pre>" + end,
+        "closing tag cut short on the opening line": "<pre>\n</pre>\n\n<pre></pre \n\n`<!--`" + end,
     }
     for name, body in MORE_HOLDS.items():
         rc, _, _, outs = run_derive(src, [lane(done + body)])
@@ -692,6 +695,10 @@ def main():
             + "\n\n      " + fence + "\n      z\n      " + fence,
         "long table row": "| file | " + "a " * 3000 + "|",
         "2000 characters exactly": "a" * 2000,
+        "closed pre block, then a code span naming a tag": "<pre>\nx\n</pre>\n\nUses `<code>`.",
+        "closed script block, then a code span opening a comment":
+            "<script>\n\nx\n</script>\n\nUses `<!--`.",
+        "code span naming a tag, then a closed pre block": "Uses `<code>`.\n\n<pre>\n\nx\n</pre>",
     }
     for name, body in STILL_CLEAN.items():
         rc, d, _ = derive_end_to_end(src, [lane(done + body + end)])
