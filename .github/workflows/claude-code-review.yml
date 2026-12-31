@@ -872,7 +872,7 @@ jobs:
           # These blocks run on past blank lines, to the end of the first line that
           # closes any of the four, or to the end of the text.
           OPEN_LITERAL_BLOCK = re.compile(
-              r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*<(pre|script|style|textarea)\b(?![^\n]*</\1)",
+              r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*<(pre|script|style|textarea)\b(?![^\n]*</\1>)",
               re.M | re.I)
           CLOSE_LITERAL_BLOCK = re.compile(r"</(?:pre|script|style|textarea)>", re.I)
 

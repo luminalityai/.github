@@ -676,6 +676,7 @@ def main():
         "over-long prose line": "a" * 2001 + end,
         "backticked closer after a closed raw block": "<pre>\nx\n</pre>\n\n<details>\n\n`</details>`" + end,
         "backticked opener in a second raw block": "<pre>\nx\n</pre>\n\n<pre>\n\n`<!--`\n</pre>" + end,
+        "closing tag cut short on the opening line": "<pre>\n</pre>\n\n<pre></pre \n\n`<!--`" + end,
     }
     for name, body in MORE_HOLDS.items():
         rc, _, _, outs = run_derive(src, [lane(done + body)])
