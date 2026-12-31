@@ -13,7 +13,9 @@ name: Claude Code Review
 #   review could not run on either attempt                               -> failure
 #   the action returned without calling the model (no-op)                -> failure
 #   verdict undeterminable (no tracking comment for this run, "Claude
-#     encountered an error", a zero-turn comment, unreadable comments)   -> failure
+#     encountered an error", a zero-turn comment, unreadable comments,
+#     no final `VERDICT: NO BLOCKING FINDINGS` line, or no read of the
+#     change in the run's execution log)                               -> failure
 #   dependabot / fork PR (no token by design), draft                     -> success/skipped,
 #                                                                            no verdict
 #
@@ -261,15 +263,43 @@ jobs:
             - Start a line with `BLOCKING` or `ADVISORY` ONLY to label a finding of
               THIS review. To mention a finding an earlier review raised that is now
               fixed, write e.g. "Previously blocking, now resolved: ...".
-            - When nothing blocks, say "No BLOCKING findings." in a sentence; do
-              not leave an empty `BLOCKING` heading or section.
-            - Do not add any verdict marker or HTML comment: the workflow derives
-              and records the verdict itself from your labels.
-          # Read/Glob/Grep let the reviewer inspect the checked-out source
-          # (type defs, tests, the CLAUDE.md the prompt references) instead of
-          # reasoning from `gh pr diff` alone. Deliberately read-only — no Edit
-          # or mutating Bash — so the workflow stays fork-safe and resistant to
-          # prompt injection from untrusted PR content.
+            - Do not leave an empty `BLOCKING` heading or section.
+            - Do not add any HTML comment marker: the workflow derives and records
+              the verdict itself.
+
+            ## Read the change first — CHECKED in the run log
+
+            Before judging it, run one of these two commands, on its own:
+
+                gh pr diff ${{ github.event.pull_request.number }}
+                git diff origin/${{ github.event.pull_request.base.ref }}...HEAD
+
+            A pass is accepted only when the run log shows one of them succeeding and
+            printing a diff. The only extras allowed are `--repo ${{ github.repository }}`,
+            `--patch`, `--color never` (these three for `gh`) and `2>&1`. Nothing else
+            counts: not a pipe, redirect or second command, not `git log` or `git show`,
+            not Read or Grep.
+
+            ## Task list and last line — also MACHINE-READ
+
+            - Put on your task list only what your tools let you do (read, search
+              and post your comment). You cannot run code or tests: report anything
+              you could not run or check as "Not verified: ..." text, not as a task.
+            - Tick each task when it is done. An unticked task means the review is
+              unfinished.
+            - When you have finished the review and nothing blocks, the LAST line of
+              your comment, on its own after a blank line, must be exactly:
+
+            VERDICT: NO BLOCKING FINDINGS
+
+            - Write nothing after that line. Do not write it if anything blocks, or
+              if you could not finish the review.
+          # Read/Glob/Grep let the reviewer inspect the checked-out source (type defs,
+          # tests, the CLAUDE.md the prompt references) instead of reasoning from
+          # `gh pr diff` alone. The reviewer is NOT strictly read-only: the action's
+          # tag mode also allows edits inside the workspace and its own git wrapper
+          # scripts. What keeps it from pushing is the job token, so a caller should
+          # grant `contents: read`. Treat PR content as untrusted.
           claude_args: '--model ${{ env.CLAUDE_MODEL }} --allowed-tools "Read,Glob,Grep,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)" --effort ${{ env.CLAUDE_EFFORT }}'
 
       # Retry once before giving up. A transient upstream blip (the Bun crash,
@@ -347,10 +377,37 @@ jobs:
             - Start a line with `BLOCKING` or `ADVISORY` ONLY to label a finding of
               THIS review. To mention a finding an earlier review raised that is now
               fixed, write e.g. "Previously blocking, now resolved: ...".
-            - When nothing blocks, say "No BLOCKING findings." in a sentence; do
-              not leave an empty `BLOCKING` heading or section.
-            - Do not add any verdict marker or HTML comment: the workflow derives
-              and records the verdict itself from your labels.
+            - Do not leave an empty `BLOCKING` heading or section.
+            - Do not add any HTML comment marker: the workflow derives and records
+              the verdict itself.
+
+            ## Read the change first — CHECKED in the run log
+
+            Before judging it, run one of these two commands, on its own:
+
+                gh pr diff ${{ github.event.pull_request.number }}
+                git diff origin/${{ github.event.pull_request.base.ref }}...HEAD
+
+            A pass is accepted only when the run log shows one of them succeeding and
+            printing a diff. The only extras allowed are `--repo ${{ github.repository }}`,
+            `--patch`, `--color never` (these three for `gh`) and `2>&1`. Nothing else
+            counts: not a pipe, redirect or second command, not `git log` or `git show`,
+            not Read or Grep.
+
+            ## Task list and last line — also MACHINE-READ
+
+            - Put on your task list only what your tools let you do (read, search
+              and post your comment). You cannot run code or tests: report anything
+              you could not run or check as "Not verified: ..." text, not as a task.
+            - Tick each task when it is done. An unticked task means the review is
+              unfinished.
+            - When you have finished the review and nothing blocks, the LAST line of
+              your comment, on its own after a blank line, must be exactly:
+
+            VERDICT: NO BLOCKING FINDINGS
+
+            - Write nothing after that line. Do not write it if anything blocks, or
+              if you could not finish the review.
           claude_args: '--model ${{ env.CLAUDE_MODEL }} --allowed-tools "Read,Glob,Grep,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)" --effort ${{ env.CLAUDE_EFFORT }}'
 
       # -----------------------------------------------------------------------
@@ -452,8 +509,7 @@ jobs:
 
       # The parser lives INLINE: a reusable workflow runs in the CALLER's
       # checkout, so a script file in luminalityai/.github would not exist at
-      # runtime (and this repo is private, so it cannot be fetched with the
-      # caller's token). tests/review-gate-exit-codes.py executes this step and
+      # runtime, and nothing fetches it. tests/review-gate-exit-codes.py executes this step and
       # imports the file it writes, so the tested parser is the shipped one.
       - name: Stage the verdict parser
         if: >-
@@ -503,7 +559,8 @@ jobs:
              model posted with `gh pr comment` instead of the tracking comment). Scanning
              more can only add BLOCKING, never remove it.
           5. BLOCKING iff at least one BLOCKING-LABELLED finding exists (see
-             `blocking_findings`). Otherwise PASS.
+             `blocking_findings`). Otherwise PASS only if the review states that it
+             finished (below); else UNDETERMINED.
 
              A LABEL, not the word. `No BLOCKING findings`, `No **BLOCKING** findings`,
              `### BLOCKING fix verified — #1 resolved` and `the `ADVISORY` tier` are all
@@ -521,11 +578,25 @@ jobs:
              is not honoured, so it cannot hide a label; a reviewer quoting a diff of this
              very prompt must not red its own PR).
 
-             PASS therefore means "a completed review for THIS run contains zero
-             BLOCKING-labelled findings". A completed review with no labels at all is PASS —
-             that is exactly what it would have been under the marker contract, where the
-             model chose PASS. Prose like "No BLOCKING findings" is never what makes it PASS;
-             it simply is not a label, so it cannot make it BLOCKING either.
+
+
+             PASS therefore means "a finished review for THIS run contains zero
+             BLOCKING-labelled findings", and finished has ONE form of evidence: the
+             tracking comment ends with the line `VERDICT: NO BLOCKING FINDINGS` (bold
+             allowed), flush left, after a blank line, with no unticked task-list item
+             and no unclosed code fence or HTML block. Other comments can only block.
+             A non-table line over MAX_LINE characters in any of them also holds, as
+             does a comment that says the review was not done.
+             The line alone is not enough: the action's execution log must end in a
+             successful result and record a successful read of this pull request's
+             change (`gh pr diff` or `git diff origin/<base>...HEAD`, alone; whether
+             the latter works on this shallow checkout is not verified). A label
+             inside a code block holds. See `read_problem`. A reviewer that reads and then does
+             not review still passes.
+             Advisory labels and prose such as "No BLOCKING findings." are not
+             evidence: a refusal can carry or quote either. This reads what the
+             reviewer STATED: a comment that ends with the line without having
+             reviewed anything still passes.
 
           I/O: reads JSON lines `{id, login, created_at, html_url, body}` on stdin (the shape
           the workflow's `gh api ... | tojson` emits) and prints ONE JSON object:
@@ -537,7 +608,9 @@ jobs:
           import datetime as dt
           import json
           import re
+          import shlex
           import sys
+          import unicodedata
 
           HEADER_FINISHED = re.compile(r"^\*\*Claude finished\b")
           HEADER_ERRORED = re.compile(r"^\*\*Claude encountered an error\b")
@@ -552,7 +625,7 @@ jobs:
           LABEL = re.compile(r"^BLOCKING(?![A-Za-z])(?P<words>\s+(?:findings?|issues?|defects?))?", re.I)
           WRAP_CLOSE = re.compile(r"^(?P<close>[*_\])]*)")
           DELIM = re.compile(r"^[:—–-]")
-          SUFFIX = re.compile(r"(?:[—–:-]\s*\**\s*BLOCKING|\(\s*BLOCKING\s*\)|\[\s*BLOCKING\s*\])\s*[*_]*\s*$")
+          SUFFIX = re.compile(r"(?:[—–:-]\s*(?:\*+\s*)?BLOCKING|\(\s*BLOCKING\s*\)|\[\s*BLOCKING\s*\])\s*(?:[*_]+\s*)?$")
           NONE_TEXT = re.compile(
               r"^(?:none|nothing|n/?a|0|zero|nil|"
               r"no(?:\s+blocking)?\s+(?:findings?|issues?|defects?|problems?|concerns?)"
@@ -651,8 +724,31 @@ jobs:
               return None
 
 
-          def blocking_findings(body):
-              """Return the list of BLOCKING-labelled finding lines in `body`."""
+
+          # A label sits at the start or end of its line. The label regexes backtrack
+          # badly on crafted long lines, so only the two ends of a longer line are
+          # scanned, and a comment with such a line can never pass. Table rows are
+          # split by cell, not backtracked, so they are scanned whole.
+          MAX_LINE = 2000
+
+
+          def _fold(text):
+              """Fold look-alike forms and drop invisible characters (zero width, BOM)."""
+              text = unicodedata.normalize("NFKC", text)
+              return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+
+
+          def _too_long(line):
+              return len(line) > MAX_LINE and not line.lstrip().startswith("|")
+
+
+          def has_long_line(body):
+              return any(_too_long(line) for text in (body, _fold(body)) for line in text.split("\n"))
+
+
+          def _scan(body):
+              body = "\n".join(line[:MAX_LINE - 500] + " " + line[-500:] if _too_long(line) else line
+                               for line in body.split("\n"))
               lines = body.split("\n")
               found = []
               for i, line, fenced in _unfenced_lines(body):
@@ -674,6 +770,32 @@ jobs:
               return found
 
 
+          def blocking_findings(body):
+              """Return the list of BLOCKING-labelled finding lines in `body`.
+
+              The text is read both as written and folded: folding reveals a disguised
+              label, but can also turn look-alikes into a fence that would hide one."""
+              found = _scan(body)
+              seen = {_fold(f) for f in found}
+              return found + [f for f in _scan(_fold(body)) if _fold(f) not in seen]
+
+
+          def label_in_code(body):
+              """True when a BLOCKING label sits where the fence reading ignores it.
+
+              Where a fence starts and ends is easy to get wrong (nested backticks,
+              unusual spaces), so such a label never passes. Prose like `blocking: true`
+              in a snippet does not count: upper case, or label markup, is needed."""
+              for text in (body, _fold(body)):
+                  for _, line, fenced in _unfenced_lines(text):
+                      if len(line) > MAX_LINE:
+                          line = line[:MAX_LINE - 500] + " " + line[-500:]
+                      if (fenced and ("BLOCKING" in line or line.lstrip().startswith(("#", "**", "__", "[")))
+                              and _label_kind(line) in ("finding", "section")):
+                          return True
+              return False
+
+
           def has_substance(body):
               """True when the body holds something beyond the tracking scaffolding."""
               for _, line, fenced in _unfenced_lines(body):
@@ -688,6 +810,208 @@ jobs:
                       continue
                   return True
               return False
+
+
+
+          # The only positive evidence that a review finished: this line, alone, last.
+          VERDICT_LINE = "VERDICT: NO BLOCKING FINDINGS"
+          UNTICKED = re.compile(r"^\s*(?:>\s*)*(?:[-*+•]|\d+[.)])\s+(?:\[[\s~./-]{0,3}\]|☐)")
+
+          # Each quote marker can be matched in only one way: the space after a ">"
+          # belongs to the next marker. An optional space on both sides of it made
+          # a line of repeated "> " take exponential time.
+          QUOTE_MARKS = r"(?:[ \t]{0,3}>(?:[ \t]{0,4}>)*)?"
+          FENCE_RUN = re.compile(r"^(?P<quote>" + QUOTE_MARKS + r")(?P<indent>[ \t]*)"
+                                 r"(?P<list>(?:[-*+]|\d+[.)])[ \t]+)?(?P<run>`{3,}|~{3,})(?P<info>.*)$")
+          QUOTE = re.compile("^" + QUOTE_MARKS)
+
+
+          def _indent(m):
+              """A fence line's indent, not counting the one space a quote marker takes."""
+              return m["indent"][1:] if m["quote"] else m["indent"]
+          # A code span, a comment delimiter, or a tag that hides what follows it.
+          HTML_TOKEN = re.compile(
+              r"\\[`\\]|(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)|(?P<comment><!--)"
+              r"|<(?P<slash>/?)(?P<tag>pre|blockquote|details|code|script|textarea|style)(?=[\s/>]|$)|(?P<other><\?|<!(?!--))",
+              re.I | re.M)
+
+
+          def _outside_fences(text):
+              """(lines outside code fences, whether a fence is open or in doubt).
+
+              A fence closes only in the container that opened it. A line that leaves
+              that quote or list item ends the fence in Markdown, and what follows is
+              ambiguous, so it counts as in doubt."""
+              outside, opener, depth, column = [], "", 0, 0
+              for line in text.split("\n"):
+                  line = line.expandtabs(4)
+                  m = FENCE_RUN.match(line)
+                  if not opener:
+                      if m and not (m["run"][0] == "`" and "`" in m["info"]):
+                          opener, depth = m["run"], m["quote"].count(">")
+                          column = len(_indent(m) + (m["list"] or ""))
+                      else:
+                          outside.append(line)
+                  elif (m and m["run"].startswith(opener) and not m["info"].strip(" \t") and not m["list"]
+                          and m["quote"].count(">") == depth and column <= len(_indent(m)) <= column + 3):
+                      opener = ""
+                  elif line.strip():
+                      quote = QUOTE.match(line).group()
+                      rest = line[len(quote):]
+                      if quote and rest[:1].isspace():
+                          rest = rest[1:]
+                      if quote.count(">") < depth or (rest.strip() and len(rest) - len(rest.lstrip(" ")) < column):
+                          return outside, True
+              return outside, bool(opener)
+
+
+          # A line that starts an HTML tag, also after quote or list markers.
+          RAW_HTML_LINE = re.compile(r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*<[A-Za-z/!?]", re.M)
+
+
+          # These blocks run on past blank lines until their own closing tag.
+          OPEN_LITERAL_BLOCK = re.compile(
+              r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*<(pre|script|style|textarea)\b(?![^\n]*</\1)",
+              re.M | re.I)
+
+
+          def _raw_blocks_as_literal(prose):
+              """In a raw HTML block backticks and backslashes are literal text, so
+              nothing there may be skipped as a code span or an escape."""
+              chunks = re.split(r"(\n[ \t]*\n)", prose)
+              everywhere = bool(OPEN_LITERAL_BLOCK.search(prose))
+              return "".join(
+                  chunk.replace("`", "'").replace("\\", "'")
+                  if everywhere or RAW_HTML_LINE.search(chunk) else chunk
+                  for chunk in chunks)
+
+
+          def _unclosed_html(prose):
+              """True when a comment or tag opened in `prose` is never closed after it."""
+              prose = _raw_blocks_as_literal(prose)
+              stack, pos = [], 0
+              while True:
+                  m = HTML_TOKEN.search(prose, pos)
+                  if not m:
+                      return bool(stack)
+                  pos = m.end()
+                  if m["other"]:
+                      return True  # `<?` and `<!` constructs hide text too: hold
+                  name = "<!--" if m["comment"] else (m["tag"] or "").lower()
+                  if not name:
+                      continue  # an escaped character or a code span
+                  if m["slash"]:
+                      if stack and stack[-1] == name:
+                          stack.pop()
+                  elif name == "<!--":
+                      # A comment that starts its line hides until it closes. Mid-line
+                      # it is inline, and GitHub reads a block on a later line as if
+                      # the comment were not there, so hold.
+                      lead = prose[prose.rfind("\n", 0, m.start()) + 1:m.start()]
+                      end = prose.find("-->", pos)
+                      if end < 0 or (lead.strip(" \t") and "\n" in prose[pos:end]):
+                          return True
+                      pos = end + 3
+                  else:
+                      stack.append(name)
+
+
+          def unfinished_reason(body):
+              """Why a `Claude finished` tracking comment is not a finished review, or ""."""
+              text = body.replace("\r\n", "\n").replace("\r", "\n").rstrip()
+              lines = text.split("\n")
+              if (lines[-1] not in (VERDICT_LINE, f"**{VERDICT_LINE}**")
+                      or (len(lines) > 1 and lines[-2].strip())):
+                  return (f"does not end with `{VERDICT_LINE}` alone after a blank line: "
+                          "no evidence that the review finished.")
+              outside, open_fence = _outside_fences(text)
+              if open_fence:
+                  return "ends inside an unclosed code fence."
+              if _unclosed_html("\n".join(outside)):
+                  return "ends inside an unclosed HTML block or comment."
+              if any(UNTICKED.match(line) for line in outside):
+                  return "still has unticked items in its task list: the review did not finish."
+              return ""
+
+
+          # A comment that says the review was not done never passes, whatever follows.
+          NOT_DONE = re.compile(
+              r"^[ \t*_#-]*(?:I\s+(?:could not|couldn['’]t|cannot|can['’]t|was unable to|am unable to"
+              r"|was not able to|am not able to|did not|have not)\s+(?:review|read)\s+(?:this|the)\s+"
+              r"(?:pull request|PR|diff|changes?)|(?:this|the)\s+(?:pull request|PR|review)\s+"
+              r"(?:was not|has not been|could not be)\s+(?:reviewed|completed))"
+              r"(?=[.,;:!*_]|$|\s+(?:because|as|since)\b)", re.I)
+
+
+          def says_not_done(body):
+              """Fenced lines count too: a misread fence must not hide the sentence."""
+              return any(NOT_DONE.match(line) for _, line, _ in _unfenced_lines(body))
+
+
+          def _is_change_read(name, args, output, repo, pr, base):
+              """True for one successful tool call that showed this pull request's change.
+
+              Read never counts: it shows a file, not what changed, and the action puts
+              base-branch copies of its config paths in the checkout."""
+              command = args.get("command")
+              if name != "Bash" or not isinstance(command, str):
+                  return False
+              if "diff --git " not in output:
+                  return False
+              words = [w for w in shlex.split(command) if w != "2>&1"]
+              if words == ["git", "diff", f"origin/{base}...HEAD"]:
+                  return True
+              if words[:3] != ["gh", "pr", "diff"]:
+                  return False
+              rest = iter(words[3:])
+              for word in rest:
+                  if word in ("--repo", "-R"):
+                      word = "--repo=" + next(rest, "")
+                  elif word == "--color":
+                      word = "--color=" + next(rest, "")
+                  if word not in (str(pr), "--patch", "--color=never", f"--repo={repo}"):
+                      return False
+              return True
+
+
+          def read_problem(path, repo, pr, base):
+              """"" when the action's execution log shows that the reviewer read the change.
+
+              The log is the SDK's message array: tool calls and their results are
+              recorded by the client, so comment text cannot create one."""
+              unknown = "The execution log of this review is missing, unreadable or in an unknown format."
+              try:
+                  with open(path, encoding="utf-8") as fh:
+                      records = json.load(fh)
+                  last = records[-1]
+                  if last["type"] != "result":
+                      return unknown
+                  if last["subtype"] != "success" or last["is_error"] is not False:
+                      return "The execution log of this review does not end in a successful result."
+                  calls = {}
+                  for record in records:
+                      kind = record.get("type")
+                      if kind not in ("assistant", "user") or record.get("parent_tool_use_id"):
+                          continue
+                      content = record["message"]["content"]
+                      for item in content if isinstance(content, list) else []:
+                          if kind == "assistant" and item.get("type") == "tool_use":
+                              calls[item["id"]] = (item["name"], item["input"])
+                          elif (kind == "user" and item.get("type") == "tool_result"
+                                  and not item.get("is_error") and item.get("tool_use_id") in calls):
+                              output = item.get("content")
+                              if isinstance(output, list):
+                                  output = "\n".join(part.get("text") or "" for part in output)
+                              name, args = calls[item["tool_use_id"]]
+                              try:
+                                  if _is_change_read(name, args, output or "", repo, pr, base):
+                                      return ""
+                              except ValueError:  # a command with unbalanced quotes
+                                  continue
+              except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+                  return unknown
+              return ("The execution log shows no successful read of this pull request's change "
+                      "(`gh pr diff` or `git diff origin/<base>...HEAD`, on its own).")
 
 
           def _ts(value):
@@ -710,7 +1034,7 @@ jobs:
           SKEW_SECONDS = 30
 
 
-          def derive(comments, author, run_id, since=None):
+          def derive(comments, author, run_id, since=None, log_problem="No execution log was given."):
               run_link = re.compile(r"/actions/runs/" + re.escape(str(run_id)) + r"(?!\d)")
               since_ts = _ts(since) if since else None
               if since_ts is not None:
@@ -775,8 +1099,24 @@ jobs:
                   out["verdict"] = "BLOCKING"
                   out["reason"] = f"{len(out['blocking'])} BLOCKING-labelled finding(s)."
               else:
-                  out["verdict"] = "PASS"
-                  out["reason"] = "A completed review with zero BLOCKING-labelled findings."
+                  # Only the tracking comment can earn a PASS; other comments can only block.
+                  if any(has_long_line(b) for b in bodies):
+                      why = (f"(or another from this run) has a line over {MAX_LINE} characters, "
+                             "which cannot be fully scanned.")
+                  elif any(label_in_code(b) for b in bodies):
+                      why = ("(or another from this run) has a BLOCKING label inside a code block, "
+                             "which may be visible to a reader.")
+                  elif says_not_done(body):
+                      why = "says that the review was not done."
+                  else:
+                      why = unfinished_reason(body)
+                  if why:
+                      out["reason"] = f"The reviewer's comment for this run {why}"
+                  elif log_problem:
+                      out["reason"] = log_problem
+                  else:
+                      out["verdict"] = "PASS"
+                      out["reason"] = "A finished review with zero BLOCKING-labelled findings."
               return out
 
 
@@ -785,13 +1125,17 @@ jobs:
               ap.add_argument("--author", required=True)
               ap.add_argument("--run-id", required=True)
               ap.add_argument("--since", default="")
+              for option in ("--execution-file", "--repo", "--pr", "--base"):
+                  ap.add_argument(option, default="")
               a = ap.parse_args()
               comments = []
               for line in sys.stdin:
                   line = line.strip()
                   if line:
                       comments.append(json.loads(line))
-              print(json.dumps(derive(comments, a.author, a.run_id, a.since or None)))
+              print(json.dumps(derive(
+                  comments, a.author, a.run_id, a.since or None,
+                  read_problem(a.execution_file, a.repo, a.pr, a.base))))
 
 
           if __name__ == "__main__":
@@ -816,6 +1160,9 @@ jobs:
           REVIEW_CONCLUSION: ${{ steps.review_retry.outputs.conclusion || steps.review.outputs.conclusion }}
           REVIEW_AUTHOR: ${{ inputs.review-author }}
           WINDOW_START: ${{ steps.review_window.outputs.started_at }}
+          # The log of the attempt that succeeded; a pass needs its tool records.
+          EXECUTION_FILE: ${{ steps.review.outcome == 'success' && steps.review.outputs.execution_file || steps.review_retry.outputs.execution_file }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -uo pipefail
 
@@ -879,7 +1226,9 @@ jobs:
           # (a body line starting `::` would otherwise be a workflow command);
           # the BLOCKING finding titles go to the step summary only.
           if ! result=$(printf '%s\n' "$raw" | python3 "$parser" \
-               --author "$REVIEW_AUTHOR" --run-id "$RUN_ID" --since "$WINDOW_START"); then
+               --author "$REVIEW_AUTHOR" --run-id "$RUN_ID" --since "$WINDOW_START" \
+               --execution-file "${EXECUTION_FILE:-}" --repo "$REPO" --pr "$PR" \
+               --base "${BASE_REF:-}"); then
             fail_closed "The verdict parser failed while reading the comments on PR #${PR}."
           fi
 
