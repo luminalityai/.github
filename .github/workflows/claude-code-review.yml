@@ -869,21 +869,34 @@ jobs:
           RAW_HTML_LINE = re.compile(r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*<[A-Za-z/!?]", re.M)
 
 
-          # These blocks run on past blank lines until their own closing tag.
+          # These blocks run on past blank lines, to the end of the first line that
+          # closes any of the four, or to the end of the text.
           OPEN_LITERAL_BLOCK = re.compile(
               r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*<(pre|script|style|textarea)\b(?![^\n]*</\1)",
               re.M | re.I)
+          CLOSE_LITERAL_BLOCK = re.compile(r"</(?:pre|script|style|textarea)>", re.I)
+
+
+          def _literal(text):
+              return text.replace("`", "'").replace("\\", "'")
 
 
           def _raw_blocks_as_literal(prose):
               """In a raw HTML block backticks and backslashes are literal text, so
               nothing there may be skipped as a code span or an escape."""
-              chunks = re.split(r"(\n[ \t]*\n)", prose)
-              everywhere = bool(OPEN_LITERAL_BLOCK.search(prose))
-              return "".join(
-                  chunk.replace("`", "'").replace("\\", "'")
-                  if everywhere or RAW_HTML_LINE.search(chunk) else chunk
-                  for chunk in chunks)
+              parts, done = [], 0
+              while True:
+                  opener = OPEN_LITERAL_BLOCK.search(prose, done)
+                  if not opener:
+                      break
+                  close = CLOSE_LITERAL_BLOCK.search(prose, opener.end())
+                  end = prose.find("\n", close.end()) if close else -1
+                  end = len(prose) if end < 0 else end
+                  parts += [prose[done:opener.start()], _literal(prose[opener.start():end])]
+                  done = end
+              chunks = re.split(r"(\n[ \t]*\n)", "".join(parts) + prose[done:])
+              return "".join(_literal(chunk) if RAW_HTML_LINE.search(chunk) else chunk
+                             for chunk in chunks)
 
 
           def _unclosed_html(prose):
